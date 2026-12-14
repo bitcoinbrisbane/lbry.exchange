@@ -12,7 +12,7 @@
 import { LbcChain } from "../lib/chain.js";
 import { loadEnv, requireMnemonic } from "../lib/config.js";
 import { Custody } from "../lib/custody.js";
-import { scanDepositAddresses } from "../lib/deposits.js";
+import { scanManyDepositAddresses } from "../lib/deposits.js";
 import { tokenSupply, wrappedRecipients } from "../lib/eth.js";
 import { handle } from "../lib/http.js";
 import { buildReservesTree } from "../lib/merkle.js";
@@ -27,9 +27,9 @@ export const main = handle(["GET"], async () => {
 
   const { lbcHeight, balances } = await LbcChain.with(env, async (chain) => {
     const height = await chain.tipHeight();
-    const scans = await Promise.all(recipients.map((eth) => scanDepositAddresses(chain, custody, eth)));
+    const scans = await scanManyDepositAddresses(chain, custody, recipients);
     const addresses = [...new Set(scans.flatMap((s) => s.used.map((u) => u.address)))];
-    const values = await Promise.all(addresses.map((a) => chain.confirmedBalance(a)));
+    const values = await chain.confirmedBalances(addresses);
     return { lbcHeight: height, balances: addresses.map((lbcAddress, i) => ({ lbcAddress, balance: values[i]! })) };
   });
 

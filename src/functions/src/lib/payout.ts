@@ -110,3 +110,31 @@ export function planPayout(request: PayoutRequest): PayoutPlan {
   const needed = feeFor(estimateSize(depositInputs.length + 1, [...scripts, treasuryScript]), feePerByte) - dustToFee;
   throw new PayoutFundsError("treasury", needed > 0n ? needed : 1n, total(request.treasuryUtxos));
 }
+
+/**
+ * The coins left after a payout is broadcast, so a request settling several
+ * unwraps reads the chain once instead of once per payout. Spent inputs go;
+ * the treasury's change joins its coins as unconfirmed. Deposit change is left
+ * out: it is unconfirmed, and only confirmed deposit coins are ever spent.
+ */
+export function coinsAfterPayout(
+  coins: { depositUtxos: Utxo[]; treasuryUtxos: Utxo[] },
+  plan: PayoutPlan,
+  txid: string,
+  treasury: { address: string; script: Uint8Array },
+): { depositUtxos: Utxo[]; treasuryUtxos: Utxo[] } {
+  const spent = new Set(plan.unsigned.inputs.map((u) => `${u.txid}:${u.vout}`));
+  const unspent = (u: Utxo) => !spent.has(`${u.txid}:${u.vout}`);
+  const treasuryUtxos = coins.treasuryUtxos.filter(unspent);
+  const { changeIndex, change } = plan.unsigned;
+  if (changeIndex >= 0)
+    treasuryUtxos.push({
+      txid,
+      vout: changeIndex,
+      value: change,
+      script: treasury.script,
+      address: treasury.address,
+      height: 0,
+    });
+  return { depositUtxos: coins.depositUtxos.filter(unspent), treasuryUtxos };
+}

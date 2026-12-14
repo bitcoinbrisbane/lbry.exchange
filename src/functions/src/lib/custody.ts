@@ -91,6 +91,21 @@ export class Custody {
     return addressFromPublicKey(publicKey, this.network);
   }
 
+  /**
+   * Several of one user's deposit addresses at once. Same result as calling
+   * depositAddress for each, but the six derivations for the Ethereum address
+   * are done once, which is what a scan over many n wants.
+   */
+  depositAddresses(ethAddress: string, indexes: readonly DepositIndex[]): string[] {
+    for (const index of indexes) this.depositIndexes(ethAddress, index);
+    const user = this.depositKey(ethAddress, LEGACY_DEPOSIT);
+    return indexes.map((index) => {
+      const publicKey = (index === LEGACY_DEPOSIT ? user : user.deriveChild(index)).publicKey;
+      if (!publicKey) throw new Error("derivation failed");
+      return addressFromPublicKey(publicKey, this.network);
+    });
+  }
+
   /** Private key of a deposit address (for sweeping). Caller must wipe the result. */
   depositPrivateKey(ethAddress: string, index: DepositIndex): Uint8Array {
     const key = this.depositKey(ethAddress, index).privateKey;

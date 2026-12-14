@@ -1,109 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { LbcChain } from "../src/lib/chain.js";
-import { addressToScript } from "../src/lib/lbc/address.js";
-import { Emitter } from "../src/lib/lbc/util/emitter.js";
-import type {
-  BackendEvents,
-  ChainBackend,
-  ChainTip,
-  FetchedTransaction,
-  HistoryItem,
-} from "../src/lib/lbc/net/backend.js";
+import { parseUnspent, type UnspentRef } from "../src/lib/hub.js";
 import { MAINNET } from "../src/lib/lbc/networks.js";
-import { SEQUENCE_FINAL, Transaction } from "../src/lib/lbc/tx/transaction.js";
 import { unwrapMarkerScript } from "../src/lib/marker.js";
+import { FakeHub, UnspentHub, pay } from "./fake-hub.js";
 
 const TREASURY = "bCqJrLHdoiRqEZ1whFZ3WHNb33bP34SuGx";
 const OTHER = "bCxrJ2PonHnfDTPK4mpM46YWmgXubh831T";
 const BURN = "0x" + "cd".repeat(32);
-
-/** An in-memory hub: a tip height plus transactions indexed by txid and by paying address. */
-class FakeHub extends Emitter<BackendEvents> implements ChainBackend {
-  readonly kind = "hub" as const;
-  readonly untrusted = true;
-  private txs = new Map<string, { tx: Transaction; height: number }>();
-  broadcasts: string[] = [];
-
-  constructor(private tipHeight: number) {
-    super();
-  }
-
-  add(tx: Transaction, height: number): Transaction {
-    this.txs.set(tx.txid, { tx, height });
-    return tx;
-  }
-
-  async start() {}
-  async stop() {}
-  getStatus() {
-    return { connected: true, kind: this.kind };
-  }
-  async getTip(): Promise<ChainTip> {
-    return { height: this.tipHeight, header: "" };
-  }
-  async getHeaders() {
-    return [];
-  }
-  async subscribeAddresses(addresses: string[]) {
-    return addresses.map(() => null);
-  }
-  /** Like a real hub: every transaction that pays the address or spends one of its outputs. */
-  async getHistory(address: string): Promise<HistoryItem[]> {
-    const paysTo = (tx: Transaction) =>
-      tx.outputs.some((o) => Buffer.from(o.script).equals(Buffer.from(addressToScript(address, MAINNET))));
-    const spendsFrom = (tx: Transaction) =>
-      tx.inputs.some((i) => {
-        const prev = this.txs.get(i.txid);
-        return (
-          prev &&
-          paysTo(prev.tx) &&
-          Buffer.from(prev.tx.outputs[i.vout]!.script).equals(Buffer.from(addressToScript(address, MAINNET)))
-        );
-      });
-    return [...this.txs.values()]
-      .filter(({ tx }) => paysTo(tx) || spendsFrom(tx))
-      .map(({ tx, height }) => ({ txid: tx.txid, height }));
-  }
-  async getTransactions(txids: string[]): Promise<Map<string, FetchedTransaction>> {
-    const out = new Map<string, FetchedTransaction>();
-    for (const txid of txids) {
-      const entry = this.txs.get(txid);
-      if (entry) out.set(txid, { hex: entry.tx.toHex(), height: entry.height });
-    }
-    return out;
-  }
-  async broadcast(rawHex: string) {
-    this.broadcasts.push(rawHex);
-    return Transaction.fromHex(rawHex).txid;
-  }
-}
-
-function pay(
-  outputs: { address: string; value: bigint }[],
-  inputs: { txid: string; vout: number }[] = [],
-  extra: Uint8Array[] = [],
-): Transaction {
-  const tx = new Transaction();
-  for (const i of inputs)
-    tx.inputs.push({
-      txid: i.txid,
-      vout: i.vout,
-      scriptSig: new Uint8Array([1, 2, 3]),
-      sequence: SEQUENCE_FINAL,
-      witness: [],
-    });
-  if (inputs.length === 0)
-    tx.inputs.push({
-      txid: "ff".repeat(32),
-      vout: 0,
-      scriptSig: new Uint8Array(0),
-      sequence: SEQUENCE_FINAL,
-      witness: [],
-    });
-  for (const o of outputs) tx.outputs.push({ value: o.value, script: addressToScript(o.address, MAINNET) });
-  for (const script of extra) tx.outputs.push({ value: 0n, script });
-  return tx;
-}
 
 describe("LbcChain", () => {
   it("reports what a transaction pays to an address and its confirmations", async () => {
@@ -236,5 +140,94 @@ describe("LbcChain", () => {
     hub.getTransactions = async (txids) => new Map(txids.map((t) => [t, { hex: tx.toHex(), height: 1 }]));
     const chain = new LbcChain({ lbcNetwork: MAINNET }, hub);
     await expect(chain.getTransaction("00".repeat(32))).rejects.toThrow(/does not hash/);
+  });
+
+  it("answers whether many addresses are used with one hub request", async () => {
+    const hub = new FakeHub(1000);
+    hub.add(pay([{ address: TREASURY, value: 1n }]), 0);
+    const chain = new LbcChain({ lbcNetwork: MAINNET }, hub);
+
+    expect(await chain.usedAddresses([OTHER, TREASURY, OTHER])).toEqual([false, true, false]);
+    expect(await chain.usedAddresses([])).toEqual([]);
+    expect(hub.calls).toEqual({ history: 0, transactions: 0, subscribe: 1 });
+  });
+
+  it("fetches the transactions of many addresses in one batch", async () => {
+    const hub = new FakeHub(1000);
+    const a = hub.add(pay([{ address: TREASURY, value: 100n }]), 900);
+    const b = hub.add(pay([{ address: OTHER, value: 7n }]), 950);
+    const chain = new LbcChain({ lbcNetwork: MAINNET }, hub);
+
+    const utxos = await chain.getUtxosOf([TREASURY, OTHER, TREASURY]);
+    expect([...utxos.keys()]).toEqual([TREASURY, OTHER]);
+    expect(utxos.get(TREASURY)!.map((u) => u.txid)).toEqual([a.txid]);
+    expect(utxos.get(OTHER)!.map((u) => u.txid)).toEqual([b.txid]);
+    expect(hub.calls).toEqual({ history: 2, transactions: 1, subscribe: 0 });
+    expect(await chain.confirmedBalances([OTHER, TREASURY])).toEqual([7n, 100n]);
+  });
+
+  describe("with listunspent", () => {
+    /** A long history that leaves two coins: one confirmed, one in the mempool. */
+    function busyHub() {
+      const hub = new UnspentHub(1000);
+      let coin = hub.add(pay([{ address: TREASURY, value: 1000n }]), 800);
+      for (let i = 0; i < 20; i++)
+        coin = hub.add(pay([{ address: TREASURY, value: 1000n - BigInt(i) }], [{ txid: coin.txid, vout: 0 }]), 801 + i);
+      const mempool = hub.add(pay([{ address: TREASURY, value: 5n }]), 0);
+      return { hub, coin, mempool };
+    }
+
+    it("reads only the unspent coins' transactions, and agrees with the history", async () => {
+      const { hub, coin, mempool } = busyHub();
+      const fromHistory = await new LbcChain({ lbcNetwork: MAINNET }, hub).getUtxos(TREASURY);
+      hub.calls = { history: 0, transactions: 0, subscribe: 0 };
+      const seen: string[][] = [];
+      const getTransactions = hub.getTransactions.bind(hub);
+      hub.getTransactions = async (txids) => (seen.push(txids), getTransactions(txids));
+
+      const chain = new LbcChain({ lbcNetwork: MAINNET, lbcListUnspent: true }, hub);
+      const utxos = await chain.getUtxos(TREASURY);
+
+      const key = (u: { txid: string; vout: number }) => `${u.txid}:${u.vout}`;
+      expect(utxos.map(key).sort()).toEqual(fromHistory.map(key).sort());
+      expect(utxos.map((u) => [u.value, u.height]).sort()).toEqual(fromHistory.map((u) => [u.value, u.height]).sort());
+      expect(hub.calls.history).toBe(0);
+      expect(seen).toEqual([[coin.txid, mempool.txid]]);
+    });
+
+    it("stays on history unless the flag is set", async () => {
+      const { hub } = busyHub();
+      await new LbcChain({ lbcNetwork: MAINNET }, hub).getUtxos(TREASURY);
+      expect(hub.unspentCalls).toBe(0);
+    });
+
+    it.each([
+      ["fails", () => Promise.reject(new Error("unknown method"))],
+      ["misreports a value", (refs: UnspentRef[]) => refs.map((r) => ({ ...r, value: r.value + 1n }))],
+      ["names an output that does not pay the address", (refs: UnspentRef[]) => [{ ...refs[0]!, vout: 7 }]],
+      ["names a transaction it cannot produce", (refs: UnspentRef[]) => [{ ...refs[0]!, txid: "ab".repeat(32) }]],
+    ])("falls back to history for the session when the hub %s", async (_what, tamper) => {
+      const { hub } = busyHub();
+      const expected = await new LbcChain({ lbcNetwork: MAINNET }, hub).getUtxos(TREASURY);
+      hub.tamper = tamper as UnspentHub["tamper"];
+      const chain = new LbcChain({ lbcNetwork: MAINNET, lbcListUnspent: true }, hub);
+
+      expect(await chain.getUtxos(TREASURY)).toEqual(expected);
+      expect(await chain.getUtxos(TREASURY)).toEqual(expected);
+      expect(hub.unspentCalls).toBe(1);
+    });
+
+    it("parses a hub reply and rejects anything malformed", () => {
+      const txid = "AB".repeat(32);
+      expect(parseUnspent([{ tx_hash: txid, tx_pos: 1, height: 12, value: 5000 }])).toEqual([
+        { txid: txid.toLowerCase(), vout: 1, value: 5000n, height: 12 },
+      ]);
+      expect(parseUnspent([{ tx_hash: txid, tx_pos: 0, height: -1, value: 1 }])[0]!.height).toBe(0);
+      expect(parseUnspent(null)).toEqual([]);
+      expect(() => parseUnspent({})).toThrow(/list/);
+      expect(() => parseUnspent([{ tx_hash: "nope", tx_pos: 0, value: 1 }])).toThrow(/malformed/);
+      expect(() => parseUnspent([{ tx_hash: txid, tx_pos: 0, value: "1" }])).toThrow(/malformed/);
+      expect(() => parseUnspent([{ tx_hash: txid, tx_pos: 0, value: 2 ** 60 }])).toThrow(/malformed/);
+    });
   });
 });

@@ -18,6 +18,15 @@ describe("environment", () => {
     expect(env.lbcMinConfirmations).toBe(6);
     expect(env.ethMinConfirmations).toBe(12);
     expect(env.feePerByte).toBe(50);
+    expect(env.lbcListUnspent).toBe(false);
+  });
+
+  it("turns listunspent on only when asked", () => {
+    expect(loadEnv({ ...BASE, LBC_LISTUNSPENT: "1" }).lbcListUnspent).toBe(true);
+    expect(loadEnv({ ...BASE, LBC_LISTUNSPENT: "true" }).lbcListUnspent).toBe(true);
+    expect(loadEnv({ ...BASE, LBC_LISTUNSPENT: "0" }).lbcListUnspent).toBe(false);
+    expect(loadEnv({ ...BASE, LBC_LISTUNSPENT: "" }).lbcListUnspent).toBe(false);
+    expect(() => loadEnv({ ...BASE, LBC_LISTUNSPENT: "yes please" })).toThrow(/LBC_LISTUNSPENT/);
   });
 
   it("parses explicit hubs and requires them on networks without defaults", () => {

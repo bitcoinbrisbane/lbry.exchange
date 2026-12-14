@@ -32,6 +32,23 @@ config                public parameters for the UI
   scanned for that marker, so repeating a request never pays twice
   (`src/lib/marker.ts`).
 
+**Reading the chain.** A request reads each thing once, however many deposits
+or payouts it covers:
+
+- Which deposit addresses are used is asked in batches: every user's next few
+  `n` in one hub request (`scanManyDepositAddresses`), not one address at a
+  time.
+- Coins are derived from address histories, with the transactions of all the
+  addresses fetched together. With `LBC_LISTUNSPENT=1` the hub is asked for
+  the unspent outpoints instead (`blockchain.address.listunspent`) and only
+  those transactions are fetched, so the cost follows the coins rather than
+  the history. Each coin is still checked against its transaction, and any
+  failure falls back to history for that request. It is off by default: run
+  `npm run probe:unspent` to check that every hub in use agrees with history
+  before turning it on.
+- An unwrap reads the treasury's history and scans the deposit addresses once
+  for the whole burn, and keeps track of the coins it spends between payouts.
+
 LBRY chain access goes through the public hubs with the wallet code vendored in
 `src/lib/lbc` from
 [bitcoinbrisbane/lBC-wallet-with-mining-ability](https://github.com/bitcoinbrisbane/lBC-wallet-with-mining-ability)
@@ -70,6 +87,7 @@ npm test                # vitest unit tests
 npm run typecheck
 npm run build           # esbuild → packages/bridge/<fn>/index.js (gitignored)
 npm run dev             # build, then serve them at http://localhost:8787/api/v1/web/bridge/<fn>
+npm run probe:unspent   # compare each hub's listunspent with history (optionally: -- <lbc address> …)
 ```
 
 For the UI, point `VITE_BRIDGE_API_URL` at `http://localhost:8787/api/v1/web/bridge`.
