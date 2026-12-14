@@ -5,7 +5,7 @@
  *   ?ethAddress=0x…&lbcTxid=…   one deposit in detail
  *   ?burnTxid=0x…               an unwrap: burn confirmations and the LBC payout, if sent
  */
-import { LbcChain } from "../lib/chain.js";
+import { LbcChain, payoutInTransactions } from "../lib/chain.js";
 import { loadEnv, requireMnemonic } from "../lib/config.js";
 import { Custody } from "../lib/custody.js";
 import { scanDepositAddresses } from "../lib/deposits.js";
@@ -123,21 +123,27 @@ async function unwrapStatus(env: ReturnType<typeof loadEnv>, burnTxid: string) {
   if (burn.reverted) return { kind: "unwrap", status: "reverted", burnTxid };
   const custody = new Custody(requireMnemonic(), env.lbcNetwork);
   const treasuryAddress = custody.treasuryAddress();
-  const payouts = await LbcChain.with(env, async (chain) =>
-    Promise.all(
-      burn.events.map(async (event) => {
-        const payout = await chain.findPayout(treasuryAddress, { burnTxid, unwrapId: event.id });
-        return {
-          id: event.id,
-          lbcAddress: event.lbcAddress,
-          amount: event.amount,
-          status: payout ? "paid" : burn.confirmations >= env.ethMinConfirmations ? "ready" : "pending",
-          lbcTxid: payout?.txid,
-          lbcConfirmations: payout?.confirmations,
-        };
-      }),
-    ),
-  );
+  const payouts =
+    burn.events.length === 0
+      ? []
+      : await LbcChain.with(env, async (chain) => {
+          // One read of the treasury's history answers for every event in the burn.
+          const [history, tipHeight] = await Promise.all([
+            chain.getAddressTransactions(treasuryAddress),
+            chain.tipHeight(),
+          ]);
+          return burn.events.map((event) => {
+            const payout = payoutInTransactions(history, { burnTxid, unwrapId: event.id }, tipHeight);
+            return {
+              id: event.id,
+              lbcAddress: event.lbcAddress,
+              amount: event.amount,
+              status: payout ? "paid" : burn.confirmations >= env.ethMinConfirmations ? "ready" : "pending",
+              lbcTxid: payout?.txid,
+              lbcConfirmations: payout?.confirmations,
+            };
+          });
+        });
   return {
     kind: "unwrap",
     status:

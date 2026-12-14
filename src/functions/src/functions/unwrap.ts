@@ -7,18 +7,24 @@
  * payout.ts), so deposits and supply stay 1:1. The payout carries an OP_RETURN
  * marker naming the burn, and the treasury's history is checked for that
  * marker first, so calling this twice for the same burn never pays twice.
+ *
+ * The chain is read once per request, however many Unwrap events the burn
+ * emitted: the treasury's history answers "already paid?" for all of them and
+ * gives the fee coins, and the deposit coins are scanned only if something
+ * needs paying. Between payouts the coins are updated locally.
  */
-import { LbcChain } from "../lib/chain.js";
+import { LbcChain, payoutInTransactions, utxosFromTransactions, type ChainTransaction } from "../lib/chain.js";
 import { loadEnv, requireMnemonic } from "../lib/config.js";
 import { Custody } from "../lib/custody.js";
-import { spendableDeposits } from "../lib/deposits.js";
+import { spendableDeposits, type DepositCoins } from "../lib/deposits.js";
 import { lookupBurn, wrappedRecipients, type UnwrapEvent } from "../lib/eth.js";
 import { handle, HttpError, Reply, requireString } from "../lib/http.js";
 import { parseBurnTxid } from "../lib/parse.js";
 import { DUST_THRESHOLD } from "../lib/lbc/networks.js";
-import { signTransaction } from "../lib/lbc/tx/builder.js";
+import { signTransaction, type Utxo } from "../lib/lbc/tx/builder.js";
 import { unwrapMarkerScript } from "../lib/marker.js";
-import { PayoutFundsError, planPayout } from "../lib/payout.js";
+import { lazy } from "../lib/parallel.js";
+import { coinsAfterPayout, PayoutFundsError, planPayout } from "../lib/payout.js";
 
 type PayoutResult =
   | {
@@ -53,16 +59,22 @@ export const main = handle(["POST"], async (request) => {
   const custody = new Custody(requireMnemonic(), env.lbcNetwork);
   const treasuryAddress = custody.treasuryAddress();
 
-  // Deposit addresses are found from the Wrapped events, the same set reserves counts.
-  let recipients: Promise<string[]> | undefined;
-  const payer: Payer = {
-    custody,
-    treasuryAddress,
-    feePerByte: env.feePerByte,
-    minConfirmations: env.lbcMinConfirmations,
-    recipients: () => (recipients ??= wrappedRecipients(env).then((r) => r.recipients)),
-  };
   const payouts = await LbcChain.with(env, async (chain) => {
+    const treasuryHistory = lazy(() => chain.getAddressTransactions(treasuryAddress));
+    const payer: Payer = {
+      custody,
+      treasuryAddress,
+      feePerByte: env.feePerByte,
+      treasuryHistory,
+      // Deposit addresses are found from the Wrapped events, the same set reserves counts.
+      coins: lazy(async () => {
+        const [deposits, history] = await Promise.all([
+          wrappedRecipients(env).then((r) => spendableDeposits(chain, custody, r.recipients, env.lbcMinConfirmations)),
+          treasuryHistory(),
+        ]);
+        return { deposits, treasuryUtxos: utxosFromTransactions(history, treasuryAddress, env.lbcNetwork) };
+      }),
+    };
     const results: PayoutResult[] = [];
     for (const event of burn.events) results.push(await settle(chain, payer, burnTxid, event));
     return results;
@@ -71,12 +83,14 @@ export const main = handle(["POST"], async (request) => {
   return { burnTxid, confirmations: burn.confirmations, treasuryAddress, payouts };
 });
 
+/** What the payouts of one request share. `coins` is mutated as each payout spends from it. */
 interface Payer {
   custody: Custody;
   treasuryAddress: string;
   feePerByte: number;
-  minConfirmations: number;
-  recipients: () => Promise<string[]>;
+  /** The treasury's transactions as they stood when the request began. */
+  treasuryHistory: () => Promise<ChainTransaction[]>;
+  coins: () => Promise<{ deposits: DepositCoins; treasuryUtxos: Utxo[] }>;
 }
 
 async function settle(chain: LbcChain, payer: Payer, burnTxid: string, event: UnwrapEvent): Promise<PayoutResult> {
@@ -94,14 +108,12 @@ async function settle(chain: LbcChain, payer: Payer, burnTxid: string, event: Un
   if (event.amount < DUST_THRESHOLD)
     return { ...common, status: "below_dust", error: `Payouts below ${DUST_THRESHOLD} dewies cannot be sent` };
 
-  const existing = await chain.findPayout(treasuryAddress, marker);
+  const existing = payoutInTransactions(await payer.treasuryHistory(), marker, await chain.tipHeight());
   if (existing) return { ...common, status: "paid", lbcTxid: existing.txid, confirmations: existing.confirmations };
 
-  // Fetched per event: an earlier payout in this burn has already spent some coins.
-  const [deposits, treasuryUtxos] = await Promise.all([
-    payer.recipients().then((r) => spendableDeposits(chain, custody, r, payer.minConfirmations)),
-    chain.getUtxos(treasuryAddress),
-  ]);
+  const coins = await payer.coins();
+  const { deposits, treasuryUtxos } = coins;
+  const treasuryScript = chain.outputScript(treasuryAddress);
   let plan;
   try {
     plan = planPayout({
@@ -109,7 +121,7 @@ async function settle(chain: LbcChain, payer: Payer, burnTxid: string, event: Un
       treasuryUtxos,
       payee: { script: payeeScript, value: event.amount },
       markerScript: unwrapMarkerScript(marker),
-      treasuryScript: chain.outputScript(treasuryAddress),
+      treasuryScript,
       feePerByte: payer.feePerByte,
     });
   } catch (err) {
@@ -131,6 +143,13 @@ async function settle(chain: LbcChain, payer: Payer, burnTxid: string, event: Un
     return custody.depositPrivateKey(owner.ethAddress, owner.index);
   });
   const lbcTxid = await chain.broadcast(signed);
+  // An earlier payout in this burn has spent some coins: the next one must not pick them again.
+  const left = coinsAfterPayout({ depositUtxos: deposits.utxos, treasuryUtxos }, plan, lbcTxid, {
+    address: treasuryAddress,
+    script: treasuryScript,
+  });
+  deposits.utxos = left.depositUtxos;
+  coins.treasuryUtxos = left.treasuryUtxos;
   console.log(
     `unwrap ${event.id} (${burnTxid}): paid ${event.amount} dewies to ${event.lbcAddress} in ${lbcTxid}, fee ${plan.unsigned.fee}`,
   );

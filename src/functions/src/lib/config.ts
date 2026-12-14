@@ -26,6 +26,12 @@ export interface BridgeEnv {
   hubs: HubServer[];
   lbcMinConfirmations: number;
   feePerByte: number;
+  /**
+   * Read coins with the hub's `blockchain.address.listunspent` instead of
+   * deriving them from each address's whole history. Off unless
+   * LBC_LISTUNSPENT is set; see `npm run probe:unspent`.
+   */
+  lbcListUnspent: boolean;
 }
 
 export class ConfigError extends Error {
@@ -52,6 +58,13 @@ function integer(env: Env, key: string, fallback: number | undefined, min = 0): 
   const n = Number(raw);
   if (!Number.isInteger(n) || n < min) throw new ConfigError(`${key} must be an integer >= ${min}`);
   return n;
+}
+
+function flag(env: Env, key: string): boolean {
+  const raw = env[key]?.trim().toLowerCase();
+  if (!raw || raw === "0" || raw === "false") return false;
+  if (raw === "1" || raw === "true") return true;
+  throw new ConfigError(`${key} must be 1 or 0`);
 }
 
 function ethAddress(env: Env, key: string): string {
@@ -93,6 +106,7 @@ export function loadEnv(env: Env = process.env): BridgeEnv {
     hubs: parseHubs(env.LBC_HUBS, lbcNetwork),
     lbcMinConfirmations: integer(env, "LBC_MIN_CONFIRMATIONS", 6, 1),
     feePerByte: integer(env, "LBC_FEE_PER_BYTE", DEFAULT_FEE_PER_BYTE, 1),
+    lbcListUnspent: flag(env, "LBC_LISTUNSPENT"),
   };
 }
 

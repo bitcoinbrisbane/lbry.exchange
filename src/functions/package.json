@@ -12,7 +12,8 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "deploy": "npm run build && doctl serverless deploy .",
-    "dev": "node scripts/build.mjs && node scripts/dev.mjs"
+    "dev": "node scripts/build.mjs && node scripts/dev.mjs",
+    "probe:unspent": "node scripts/probe-unspent.mjs"
   },
   "dependencies": {
     "@noble/curves": "2.4.0",

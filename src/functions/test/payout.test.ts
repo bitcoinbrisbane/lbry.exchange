@@ -4,7 +4,7 @@ import { addressToScript } from "../src/lib/lbc/address.js";
 import { DUST_THRESHOLD, MAINNET } from "../src/lib/lbc/networks.js";
 import { signTransaction, type Utxo } from "../src/lib/lbc/tx/builder.js";
 import { unwrapMarkerScript } from "../src/lib/marker.js";
-import { PayoutFundsError, planPayout } from "../src/lib/payout.js";
+import { coinsAfterPayout, PayoutFundsError, planPayout } from "../src/lib/payout.js";
 
 const MNEMONIC = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const ALICE = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8";
@@ -83,5 +83,48 @@ describe("unwrap payouts", () => {
       u.address === treasury ? custody.treasuryPrivateKey() : custody.depositPrivateKey(ALICE, 0),
     );
     expect(signed.inputs.every((i) => i.scriptSig.length > 0)).toBe(true);
+  });
+
+  describe("the coins left after a payout", () => {
+    const treasuryCoin = { address: treasury, script: addressToScript(treasury, MAINNET) };
+
+    it("drops the spent inputs and adds the treasury's change as unconfirmed", () => {
+      const coins = {
+        depositUtxos: [coin(deposit, 3n * LBC), coin(deposit, 7n * LBC)],
+        treasuryUtxos: [coin(treasury, LBC), coin(treasury, 2n * LBC)],
+      };
+      const plan = planPayout(request(coins.depositUtxos, coins.treasuryUtxos));
+      const txid = "ee".repeat(32);
+      const left = coinsAfterPayout(coins, plan, txid, treasuryCoin);
+
+      // The 3 LBC deposit paid 1 LBC; its 2 LBC change is unconfirmed, so it is not spendable yet.
+      expect(left.depositUtxos).toEqual([coins.depositUtxos[1]]);
+      expect(left.treasuryUtxos).toEqual([
+        coins.treasuryUtxos[0],
+        {
+          txid,
+          vout: plan.unsigned.changeIndex,
+          value: 2n * LBC - plan.unsigned.fee,
+          script: treasuryCoin.script,
+          address: treasury,
+          height: 0,
+        },
+      ]);
+      expect(plan.unsigned.tx.outputs[plan.unsigned.changeIndex]!.value).toBe(2n * LBC - plan.unsigned.fee);
+      // The inputs are untouched: a failed broadcast leaves the caller's coins as they were.
+      expect(coins.depositUtxos).toHaveLength(2);
+      expect(coins.treasuryUtxos).toHaveLength(2);
+    });
+
+    it("adds nothing when the treasury's change was too small to keep", () => {
+      const fee = planPayout(request([coin(deposit, LBC)], [coin(treasury, LBC)])).unsigned.fee;
+      const coins = { depositUtxos: [coin(deposit, LBC)], treasuryUtxos: [coin(treasury, fee + 1n)] };
+      const plan = planPayout(request(coins.depositUtxos, coins.treasuryUtxos));
+      expect(plan.unsigned.changeIndex).toBe(-1);
+      expect(coinsAfterPayout(coins, plan, "ee".repeat(32), treasuryCoin)).toEqual({
+        depositUtxos: [],
+        treasuryUtxos: [],
+      });
+    });
   });
 });
