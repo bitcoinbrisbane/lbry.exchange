@@ -31,6 +31,9 @@ environment:
   LBC_NETWORK: "${LBC_NETWORK}"
   # LBC_HUBS (host:port,...) is optional: unset, the public Odysee hubs are used.
   # doctl refuses empty substitutions, so add it here only when you set one.
+  # LBC_LISTUNSPENT (1) is optional too, and added here the same way: it reads
+  # coins with the hubs' listunspent instead of whole address histories. Check
+  # the hubs with `npm run probe:unspent` before turning it on.
   LBC_MIN_CONFIRMATIONS: "${LBC_MIN_CONFIRMATIONS}"
   LBC_FEE_PER_BYTE: "${LBC_FEE_PER_BYTE}"
   # BIP39 phrase every deposit address and the payout treasury derive from.

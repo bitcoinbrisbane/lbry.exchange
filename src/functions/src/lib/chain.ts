@@ -1,11 +1,13 @@
 import { addressToScript, scriptToAddress } from "./lbc/address.js";
 import type { ChainBackend } from "./lbc/net/backend.js";
-import { HubBackend } from "./lbc/net/hub.js";
+import type { NetworkParams } from "./lbc/networks.js";
 import { nodeLineTransport } from "./lbc/node/index.js";
 import type { Utxo } from "./lbc/tx/builder.js";
 import { Transaction } from "./lbc/tx/transaction.js";
 import type { BridgeEnv } from "./config.js";
+import { BridgeHub, type UnspentSource } from "./hub.js";
 import { markerFromTransaction, sameMarker, type UnwrapMarker } from "./marker.js";
+import { mapLimit } from "./parallel.js";
 
 /** A transaction's payments to one address. */
 export interface DepositInfo {
@@ -25,7 +27,16 @@ export interface PayoutInfo {
   marker: UnwrapMarker;
 }
 
+/** A transaction from an address's history with the height the hub reports for it. */
+export interface ChainTransaction {
+  tx: Transaction;
+  /** Block height, 0 while in the mempool. */
+  height: number;
+}
+
 const CLIENT_NAME = "lbry.exchange bridge";
+/** Address requests in flight at once on the one hub connection. */
+const ADDRESS_CONCURRENCY = 8;
 
 /**
  * Short-lived LBRY hub session for one function invocation. Wraps the wallet's
@@ -33,14 +44,19 @@ const CLIENT_NAME = "lbry.exchange bridge";
  * connect-work-disconnect lifecycle bounded by the function timeout.
  */
 export class LbcChain {
+  /** Cleared for the rest of the session the first time the hub's listunspent lets us down. */
+  private listUnspent: boolean;
+
   /** `hub` is injectable so the coin logic can be tested against a fake backend. */
   constructor(
-    private readonly env: Pick<BridgeEnv, "lbcNetwork">,
-    private readonly hub: ChainBackend,
-  ) {}
+    private readonly env: Pick<BridgeEnv, "lbcNetwork"> & Partial<Pick<BridgeEnv, "lbcListUnspent">>,
+    private readonly hub: ChainBackend & Partial<UnspentSource>,
+  ) {
+    this.listUnspent = Boolean(env.lbcListUnspent) && typeof hub.listUnspent === "function";
+  }
 
-  static hubBackend(env: BridgeEnv): HubBackend {
-    return new HubBackend({
+  static hubBackend(env: BridgeEnv): BridgeHub {
+    return new BridgeHub({
       servers: env.hubs,
       network: env.lbcNetwork,
       clientName: CLIENT_NAME,
@@ -68,7 +84,7 @@ export class LbcChain {
     return (await this.hub.getTip()).height;
   }
 
-  async getTransaction(txid: string): Promise<{ tx: Transaction; height: number } | null> {
+  async getTransaction(txid: string): Promise<ChainTransaction | null> {
     const fetched = (await this.hub.getTransactions([txid])).get(txid);
     if (!fetched) return null;
     const tx = Transaction.fromHex(fetched.hex);
@@ -98,7 +114,7 @@ export class LbcChain {
    * (sweeps, and the change they return) are not deposits and are left out.
    */
   async listDeposits(address: string): Promise<DepositInfo[]> {
-    const txs = await this.getHistoryTransactions(address);
+    const txs = await this.getAddressTransactions(address);
     const tipHeight = await this.tipHeight();
     const network = this.env.lbcNetwork;
     const owned = new Set<string>();
@@ -123,64 +139,139 @@ export class LbcChain {
     return (await this.hub.getHistory(address)).length > 0;
   }
 
-  /** Every transaction in an address's history, confirmed and mempool. */
-  private async getHistoryTransactions(address: string): Promise<{ tx: Transaction; height: number }[]> {
-    const history = await this.hub.getHistory(address);
-    const txids = [...new Set(history.map((h) => h.txid))];
-    const fetched = await this.hub.getTransactions(txids);
-    return txids.map((txid) => {
+  /**
+   * isUsed for many addresses in one round trip per hundred: the hub's address
+   * status is empty exactly when an address has no history, confirmed or mempool.
+   */
+  async usedAddresses(addresses: readonly string[]): Promise<boolean[]> {
+    if (addresses.length === 0) return [];
+    const statuses = await this.hub.subscribeAddresses([...addresses]);
+    if (statuses.length !== addresses.length) throw new Error("hub returned a mismatched subscription result");
+    return statuses.map((status) => Boolean(status));
+  }
+
+  /** Fetches and hash-checks transactions; throws when the hub omits one it was asked for. */
+  private async fetchTransactions(txids: readonly string[]): Promise<Map<string, ChainTransaction>> {
+    const unique = [...new Set(txids)];
+    const fetched = unique.length > 0 ? await this.hub.getTransactions(unique) : new Map();
+    const out = new Map<string, ChainTransaction>();
+    for (const txid of unique) {
       const entry = fetched.get(txid);
-      if (!entry) throw new Error(`hub listed ${txid} in the history but did not return it`);
+      if (!entry) throw new Error(`hub listed ${txid} but did not return it`);
       const tx = Transaction.fromHex(entry.hex);
       if (tx.txid !== txid) throw new Error(`hub returned a transaction that does not hash to ${txid}`);
-      return { tx, height: entry.height };
-    });
+      out.set(txid, { tx, height: entry.height });
+    }
+    return out;
   }
 
   /**
-   * Unspent outputs of an address, derived from its history the way the wallet
-   * engine does: every output paying the address, minus those an input in the
-   * same history spends. Mempool outputs are included (height 0) and the coin
-   * selector prefers confirmed ones.
+   * Every transaction in each address's history, confirmed and mempool. The
+   * transactions are fetched together, so many addresses cost one batch per
+   * hundred transactions rather than at least one per address.
+   */
+  private async historiesOf(addresses: readonly string[]): Promise<Map<string, ChainTransaction[]>> {
+    const unique = [...new Set(addresses)];
+    const histories = await mapLimit(unique, ADDRESS_CONCURRENCY, async (address) => [
+      ...new Set((await this.hub.getHistory(address)).map((h) => h.txid)),
+    ]);
+    const txs = await this.fetchTransactions(histories.flat());
+    return new Map(unique.map((address, i) => [address, histories[i]!.map((txid) => txs.get(txid)!)]));
+  }
+
+  /** Every transaction in an address's history, confirmed and mempool. */
+  async getAddressTransactions(address: string): Promise<ChainTransaction[]> {
+    return (await this.historiesOf([address])).get(address)!;
+  }
+
+  /**
+   * Unspent outputs of an address. Mempool outputs are included (height 0) and
+   * the coin selector prefers confirmed ones.
    */
   async getUtxos(address: string): Promise<Utxo[]> {
-    const txs = await this.getHistoryTransactions(address);
+    return (await this.getUtxosOf([address])).get(address)!;
+  }
+
+  /**
+   * Unspent outputs of many addresses, keyed by address (every address asked
+   * for has an entry).
+   *
+   * By default they are derived from history the way the wallet engine does
+   * (see utxosFromTransactions), which reads every transaction an address has
+   * ever been in. With LBC_LISTUNSPENT set, the hub is asked for the unspent
+   * outpoints instead and only those transactions are fetched, so the cost
+   * follows the coins rather than the history. Each outpoint is still checked
+   * against its transaction, and any failure falls back to history.
+   */
+  async getUtxosOf(addresses: readonly string[]): Promise<Map<string, Utxo[]>> {
+    const unique = [...new Set(addresses)];
+    if (this.listUnspent) {
+      try {
+        return await this.utxosFromListUnspent(unique);
+      } catch (err) {
+        console.warn(`[hub] listunspent unusable (${err instanceof Error ? err.message : String(err)}); using history`);
+        this.listUnspent = false;
+      }
+    }
+    const histories = await this.historiesOf(unique);
+    return new Map(
+      unique.map((address) => [address, utxosFromTransactions(histories.get(address)!, address, this.env.lbcNetwork)]),
+    );
+  }
+
+  /**
+   * The hub is trusted for which outpoints are unspent, exactly as it is
+   * trusted for a complete history; the value, script and txid of each coin
+   * come from the transaction itself.
+   */
+  private async utxosFromListUnspent(addresses: readonly string[]): Promise<Map<string, Utxo[]>> {
+    const hub = this.hub as ChainBackend & UnspentSource;
+    const refs = await mapLimit(addresses, ADDRESS_CONCURRENCY, (address) => hub.listUnspent(address));
+    const txs = await this.fetchTransactions(refs.flat().map((r) => r.txid));
     const network = this.env.lbcNetwork;
-    const utxos = new Map<string, Utxo>();
-    for (const { tx, height } of txs) {
-      tx.outputs.forEach((output, vout) => {
-        if (scriptToAddress(output.script, network) === address) {
-          utxos.set(`${tx.txid}:${vout}`, {
-            txid: tx.txid,
-            vout,
+    return new Map(
+      addresses.map((address, i) => {
+        const utxos = new Map<string, Utxo>();
+        for (const ref of refs[i]!) {
+          const { tx, height } = txs.get(ref.txid)!;
+          const output = tx.outputs[ref.vout];
+          if (!output) throw new Error(`${ref.txid} has no output ${ref.vout}`);
+          if (scriptToAddress(output.script, network) !== address)
+            throw new Error(`${ref.txid}:${ref.vout} does not pay ${address}`);
+          if (output.value !== ref.value) throw new Error(`${ref.txid}:${ref.vout} is not worth what the hub reported`);
+          utxos.set(`${ref.txid}:${ref.vout}`, {
+            txid: ref.txid,
+            vout: ref.vout,
             value: output.value,
             script: output.script,
             address,
             height,
           });
         }
-      });
-    }
-    for (const { tx } of txs) for (const input of tx.inputs) utxos.delete(`${input.txid}:${input.vout}`);
-    return [...utxos.values()];
+        return [address, [...utxos.values()]];
+      }),
+    );
   }
 
   /** Confirmed balance of an address at the current tip (mempool coins excluded). */
   async confirmedBalance(address: string): Promise<bigint> {
-    const utxos = await this.getUtxos(address);
-    return utxos.filter((u) => u.height > 0).reduce((sum, u) => sum + u.value, 0n);
+    return (await this.confirmedBalances([address]))[0]!;
+  }
+
+  /** Confirmed balances of many addresses, in the order given. */
+  async confirmedBalances(addresses: readonly string[]): Promise<bigint[]> {
+    const utxos = await this.getUtxosOf(addresses);
+    return addresses.map((address) =>
+      utxos
+        .get(address)!
+        .filter((u) => u.height > 0)
+        .reduce((sum, u) => sum + u.value, 0n),
+    );
   }
 
   /** The treasury transaction that already settled `marker`, if any (mempool counts). */
   async findPayout(treasuryAddress: string, marker: UnwrapMarker): Promise<PayoutInfo | null> {
-    const txs = await this.getHistoryTransactions(treasuryAddress);
-    const tipHeight = await this.tipHeight();
-    for (const { tx, height } of txs) {
-      const found = markerFromTransaction(tx);
-      if (found && sameMarker(found, marker))
-        return { txid: tx.txid, height, confirmations: confirmationsAt(height, tipHeight), marker: found };
-    }
-    return null;
+    return payoutInTransactions(await this.getAddressTransactions(treasuryAddress), marker, await this.tipHeight());
   }
 
   /** Broadcasts and returns the txid (computed locally when the hub reports it already had it). */
@@ -194,6 +285,48 @@ export class LbcChain {
   outputScript(address: string): Uint8Array {
     return addressToScript(address, this.env.lbcNetwork);
   }
+}
+
+/**
+ * Unspent outputs of `address` given its whole history: every output paying
+ * the address, minus those an input in the same history spends.
+ */
+export function utxosFromTransactions(
+  txs: readonly ChainTransaction[],
+  address: string,
+  network: NetworkParams,
+): Utxo[] {
+  const utxos = new Map<string, Utxo>();
+  for (const { tx, height } of txs) {
+    tx.outputs.forEach((output, vout) => {
+      if (scriptToAddress(output.script, network) === address) {
+        utxos.set(`${tx.txid}:${vout}`, {
+          txid: tx.txid,
+          vout,
+          value: output.value,
+          script: output.script,
+          address,
+          height,
+        });
+      }
+    });
+  }
+  for (const { tx } of txs) for (const input of tx.inputs) utxos.delete(`${input.txid}:${input.vout}`);
+  return [...utxos.values()];
+}
+
+/** The transaction among `txs` (the treasury's history) that settled `marker`, if any. */
+export function payoutInTransactions(
+  txs: readonly ChainTransaction[],
+  marker: UnwrapMarker,
+  tipHeight: number,
+): PayoutInfo | null {
+  for (const { tx, height } of txs) {
+    const found = markerFromTransaction(tx);
+    if (found && sameMarker(found, marker))
+      return { txid: tx.txid, height, confirmations: confirmationsAt(height, tipHeight), marker: found };
+  }
+  return null;
 }
 
 function confirmationsAt(height: number, tipHeight: number): number {

@@ -8,7 +8,7 @@
  *                               that cannot be paid; POST unwrap takes a corrected one, signed
  *                               by the account in `from`.
  */
-import { LbcChain } from "../lib/chain.js";
+import { LbcChain, payoutInTransactions } from "../lib/chain.js";
 import { loadEnv, requireMnemonic } from "../lib/config.js";
 import { Custody } from "../lib/custody.js";
 import { scanDepositAddresses } from "../lib/deposits.js";
@@ -127,38 +127,44 @@ async function unwrapStatus(env: ReturnType<typeof loadEnv>, burnTxid: string) {
   if (burn.reverted) return { kind: "unwrap", status: "reverted", burnTxid };
   const custody = new Custody(requireMnemonic(), env.lbcNetwork);
   const treasuryAddress = custody.treasuryAddress();
-  const payouts = await LbcChain.with(env, async (chain) =>
-    Promise.all(
-      burn.events.map(async (event) => {
-        const payout = await chain.findPayout(treasuryAddress, { burnTxid, unwrapId: event.id });
-        let addressError: string | undefined;
-        try {
-          payoutScript(event.lbcAddress, env.lbcNetwork);
-        } catch (err) {
-          addressError = err instanceof Error ? err.message : String(err);
-        }
-        return {
-          id: event.id,
-          from: event.from,
-          lbcAddress:
-            event.lbcAddress.length > MAX_LBC_ADDRESS_LENGTH
-              ? `${event.lbcAddress.slice(0, MAX_LBC_ADDRESS_LENGTH)}…`
-              : event.lbcAddress,
-          amount: event.amount,
-          status: payout
-            ? "paid"
-            : addressError
-              ? "invalid_address"
-              : burn.confirmations >= env.ethMinConfirmations
-                ? "ready"
-                : "pending",
-          error: payout ? undefined : addressError,
-          lbcTxid: payout?.txid,
-          lbcConfirmations: payout?.confirmations,
-        };
-      }),
-    ),
-  );
+  const payouts =
+    burn.events.length === 0
+      ? []
+      : await LbcChain.with(env, async (chain) => {
+          // One read of the treasury's history answers for every event in the burn.
+          const [history, tipHeight] = await Promise.all([
+            chain.getAddressTransactions(treasuryAddress),
+            chain.tipHeight(),
+          ]);
+          return burn.events.map((event) => {
+            const payout = payoutInTransactions(history, { burnTxid, unwrapId: event.id }, tipHeight);
+            let addressError: string | undefined;
+            try {
+              payoutScript(event.lbcAddress, env.lbcNetwork);
+            } catch (err) {
+              addressError = err instanceof Error ? err.message : String(err);
+            }
+            return {
+              id: event.id,
+              from: event.from,
+              lbcAddress:
+                event.lbcAddress.length > MAX_LBC_ADDRESS_LENGTH
+                  ? `${event.lbcAddress.slice(0, MAX_LBC_ADDRESS_LENGTH)}…`
+                  : event.lbcAddress,
+              amount: event.amount,
+              status: payout
+                ? "paid"
+                : addressError
+                  ? "invalid_address"
+                  : burn.confirmations >= env.ethMinConfirmations
+                    ? "ready"
+                    : "pending",
+              error: payout ? undefined : addressError,
+              lbcTxid: payout?.txid,
+              lbcConfirmations: payout?.confirmations,
+            };
+          });
+        });
   return {
     kind: "unwrap",
     status:

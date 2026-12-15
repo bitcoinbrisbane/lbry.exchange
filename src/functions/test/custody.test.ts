@@ -77,3 +77,19 @@ describe("deposit address derivation", () => {
     expect(() => normalizeEthAddress("0x70997970C51812dc3A010C7d01b50e0d17dc79c8")).toThrow();
   });
 });
+
+describe("batch deposit address derivation", () => {
+  const custody = new Custody(MNEMONIC, MAINNET);
+
+  it("matches the one-at-a-time derivation, legacy address included", () => {
+    const indexes = [LEGACY_DEPOSIT, 0, 1, 2, 77, 2 ** 31 - 1];
+    expect(custody.depositAddresses(ALICE, indexes)).toEqual(indexes.map((i) => custody.depositAddress(ALICE, i)));
+    expect(custody.depositAddresses(BOB, [0])).toEqual([custody.depositAddress(BOB, 0)]);
+    expect(custody.depositAddresses(ALICE, [])).toEqual([]);
+  });
+
+  it("rejects an index out of range", () => {
+    expect(() => custody.depositAddresses(ALICE, [0, -1])).toThrow(RangeError);
+    expect(() => custody.depositAddresses(ALICE, [2 ** 31])).toThrow(RangeError);
+  });
+});
