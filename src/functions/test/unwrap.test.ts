@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Wallet } from "ethers";
 import { LbcChain } from "../src/lib/chain.js";
 import { Custody, LEGACY_DEPOSIT } from "../src/lib/custody.js";
 import * as eth from "../src/lib/eth.js";
 import { scriptToAddress } from "../src/lib/lbc/address.js";
 import { MAINNET } from "../src/lib/lbc/networks.js";
 import { Transaction } from "../src/lib/lbc/tx/transaction.js";
+import { payoutRedirectMessage } from "../src/lib/redirect.js";
 import { main } from "../src/functions/unwrap.js";
 import { UnspentHub, pay } from "./fake-hub.js";
 
@@ -16,7 +18,11 @@ vi.mock("../src/lib/eth.js", async (original) => ({
 
 const MNEMONIC = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const ALICE = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8";
+// Hardhat's well-known test key for ALICE.
+const ALICE_KEY = "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d";
 const BOB = "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC";
+const BRIDGE = "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512";
+const CORRECTED = "bCqJrLHdoiRqEZ1whFZ3WHNb33bP34SuGx";
 const PAYEE = "bCxrJ2PonHnfDTPK4mpM46YWmgXubh831T";
 const BURN = "0x" + "cd".repeat(32);
 const LBC = 100_000_000n;
@@ -32,7 +38,7 @@ describe.each([
   beforeEach(() => {
     vi.stubEnv("ETH_RPC_URL", "http://localhost:8545");
     vi.stubEnv("CHAIN_ID", "31337");
-    vi.stubEnv("BRIDGE_ADDRESS", "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512");
+    vi.stubEnv("BRIDGE_ADDRESS", BRIDGE);
     vi.stubEnv("TOKEN_ADDRESS", "0x5FbDB2315678afecb367f032d93F642f64180aa3");
     vi.stubEnv("CUSTODY_MNEMONIC", MNEMONIC);
     vi.spyOn(console, "log").mockImplementation(() => undefined);
@@ -64,10 +70,18 @@ describe.each([
     vi.unstubAllEnvs();
   });
 
-  const call = async () => {
-    const response = await main({ __ow_method: "post", burnTxid: BURN });
+  const call = async (extra: Record<string, unknown> = {}) => {
+    const response = await main({ __ow_method: "post", burnTxid: BURN, ...extra });
     return { status: response.statusCode, body: JSON.parse(response.body) };
   };
+  /** A corrected address for one unwrap of BURN, signed by `signer`. */
+  const redirect = async (signer: Wallet, unwrapId: bigint, lbcAddress = CORRECTED) => ({
+    unwrapId: unwrapId.toString(),
+    lbcAddress,
+    signature: await signer.signMessage(
+      payoutRedirectMessage({ chainId: 31337, bridgeAddress: BRIDGE, burnTxid: BURN, unwrapId, lbcAddress }),
+    ),
+  });
   const paidTo = (tx: Transaction, address: string) =>
     tx.outputs.filter((o) => scriptToAddress(o.script, MAINNET) === address).reduce((sum, o) => sum + o.value, 0n);
 
@@ -118,5 +132,43 @@ describe.each([
     expect(body.error).toMatch(/Deposit addresses hold too little/);
     expect(body.available).toBe(String(3n * LBC));
     expect(hub.broadcasts).toHaveLength(1);
+  });
+
+  it("pays a burn with an unusable address to a corrected one signed by the burner", async () => {
+    const { status, body } = await call(await redirect(new Wallet(ALICE_KEY), 9n));
+
+    expect(status).toBe(200);
+    expect(body.payouts.map((p: { status: string }) => p.status)).toEqual(["paid", "paid", "paid"]);
+    expect(body.payouts[2].paidTo).toBe(CORRECTED);
+    expect(hub.broadcasts).toHaveLength(3);
+    expect(paidTo(Transaction.fromHex(hub.broadcasts[2]!), CORRECTED)).toBe(LBC);
+
+    // Paid once: a repeat, with or without the redirect, sends nothing more.
+    expect((await call()).body.payouts[2].status).toBe("paid");
+    await call(await redirect(new Wallet(ALICE_KEY), 9n, PAYEE));
+    expect(hub.broadcasts).toHaveLength(3);
+  });
+
+  it("refuses a corrected address signed by anyone but the burner", async () => {
+    const { status, body } = await call(await redirect(Wallet.createRandom() as unknown as Wallet, 9n));
+    expect(status).toBe(403);
+    expect(body.error).toMatch(/signed by the account that burned/);
+    // The two valid events before it were paid; the bad one was not.
+    expect(hub.broadcasts).toHaveLength(2);
+  });
+
+  it("never redirects a burn whose own address is valid", async () => {
+    const { status, body } = await call(await redirect(new Wallet(ALICE_KEY), 7n));
+    expect(status).toBe(400);
+    expect(body.error).toMatch(/address in this burn is valid/);
+    expect(hub.broadcasts).toHaveLength(0);
+  });
+
+  it("rejects a corrected address that is itself unusable, an unknown id and a partial request", async () => {
+    const typo = CORRECTED.slice(0, -1) + "y";
+    expect((await call(await redirect(new Wallet(ALICE_KEY), 9n, typo))).status).toBe(400);
+    expect((await call(await redirect(new Wallet(ALICE_KEY), 99n))).status).toBe(400);
+    expect((await call({ unwrapId: "9", lbcAddress: CORRECTED })).status).toBe(400);
+    expect(hub.broadcasts.every((hex) => paidTo(Transaction.fromHex(hex), typo) === 0n)).toBe(true);
   });
 });

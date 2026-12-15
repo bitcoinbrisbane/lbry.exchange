@@ -144,6 +144,25 @@ amount and deposits fall by exactly what supply did. It carries the OP_RETURN
 marker, and because every payout spends a treasury coin the marker is always in
 the treasury's history. Repeating the request is harmless.
 
+**Unusable destinations.** `Bridge.unwrap` accepts any non-empty string and the
+deployed contract cannot be changed, so the address is checked off-chain. The
+Unwrap page verifies the base58check checksum and the network version byte
+before it submits the burn. A burn that still names an address that cannot be
+paid (made by calling the contract directly, say) shows as `invalid_address` in
+`status`, and the LBC stays in the reserves. To recover it, the account that
+burned signs a plain-text message naming the burn, the unwrap id and a corrected
+address, and sends it with the request:
+
+```
+POST unwrap {burnTxid, unwrapId, lbcAddress, signature}
+```
+
+The functions pay the corrected address only when the signature recovers to the
+`from` of the `Unwrap` event and the address in the event is unpayable; a burn
+that names a valid address always pays that address. The Unwrap page offers this
+on any of the wallet's burns marked "address unusable". A burn made by a contract
+(which cannot sign a message) still needs the operator to settle it by hand.
+
 ### Trust model
 
 This is fully custodial. Whoever holds the seed holds every deposit and the

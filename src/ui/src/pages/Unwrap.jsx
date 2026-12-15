@@ -5,6 +5,7 @@ import {
   Box,
   Button,
   FormControl,
+  FormErrorMessage,
   FormHelperText,
   FormLabel,
   HStack,
@@ -28,12 +29,63 @@ import { useWallet } from "../contexts/WalletContext";
 import { useBridgeConfig } from "../hooks/useBridgeConfig";
 import { usePageMeta } from "../hooks/usePageMeta";
 import { usePolling } from "../hooks/usePolling";
-import { bridgeApi } from "../lib/bridgeApi";
+import { bridgeApi, errorOf } from "../lib/bridgeApi";
 import { BRIDGE_ABI, TOKEN_ABI, ethTxUrl, getReadProvider, getSigner, lbcTxUrl } from "../lib/contracts";
-import { cache, formatLbc, looksLikeLbcAddress, parseLbc } from "../lib/format";
+import { cache, formatLbc, parseLbc } from "../lib/format";
+import { lbcAddressError, payoutRedirectMessage } from "../lib/lbcAddress";
 
 const POLL_MS = 30_000;
-const COLORS = { paid: "green", ready: "blue", pending: "yellow", not_found: "gray", reverted: "red" };
+const COLORS = {
+  paid: "green",
+  ready: "blue",
+  pending: "yellow",
+  not_found: "gray",
+  reverted: "red",
+  invalid_address: "red",
+};
+const LABELS = { invalid_address: "address unusable" };
+
+/**
+ * A burn whose on-chain address cannot be paid. The wLBC is gone, the LBC is still in the
+ * reserves: the wallet that burned signs a corrected address and the functions pay that.
+ */
+function FixAddress({ burnTxid, payout, network, busy, onSubmit }) {
+  const [value, setValue] = useState("");
+  const error = value ? lbcAddressError(value, network) : null;
+  return (
+    <Alert status="error" mt={3} flexDirection="column" alignItems="stretch" gap={3}>
+      <HStack align="flex-start">
+        <AlertIcon />
+        <Text>
+          The address in this burn cannot be paid{payout.error ? ` (${payout.error})` : ""}. Your{" "}
+          {formatLbc(payout.amount)} LBC is still in the reserves. Enter the correct address and sign with the wallet
+          that made the burn; signing costs no gas.
+        </Text>
+      </HStack>
+      <FormControl isInvalid={Boolean(error)}>
+        <Input
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          placeholder="b…"
+          fontFamily="mono"
+          aria-label="Corrected LBC address"
+        />
+        <FormErrorMessage>{error}</FormErrorMessage>
+      </FormControl>
+      <Button
+        variant="solid"
+        size="md"
+        alignSelf="flex-start"
+        onClick={() => onSubmit(burnTxid, payout, value.trim())}
+        isDisabled={!value || Boolean(error) || busy}
+        isLoading={busy}
+        loadingText="Signing"
+      >
+        Sign and send LBC
+      </Button>
+    </Alert>
+  );
+}
 
 export function Unwrap() {
   usePageMeta("/unwrap");
@@ -80,7 +132,9 @@ export function Unwrap() {
     });
     // Nudge the functions to pay anything that is ready; the call is idempotent.
     await Promise.all(
-      next.filter((b) => b.status === "ready").map((b) => bridgeApi.unwrap(b.burnTxid).catch(() => null)),
+      next
+        .filter((b) => b.status === "ready" || b.payouts?.some((p) => p.status === "ready"))
+        .map((b) => bridgeApi.unwrap(b.burnTxid).catch(() => null)),
     );
     if (address) cache.set(`unwraps:${address.toLowerCase()}`, next);
     setBurns(next);
@@ -88,7 +142,9 @@ export function Unwrap() {
   }, [burns, address]);
   usePolling(fetchStatuses, POLL_MS, Boolean(address && burns.some((b) => b.status !== "paid")), [fetchStatuses]);
 
-  const validAddress = looksLikeLbcAddress(lbcAddress);
+  const lbcNetwork = config?.lbc?.network;
+  const addressError = lbcAddressError(lbcAddress, lbcNetwork);
+  const validAddress = !addressError;
   let dewies = null;
   try {
     dewies = amount ? parseLbc(amount) : null;
@@ -139,6 +195,51 @@ export function Unwrap() {
     } catch (err) {
       toast({
         title: "Unwrap failed",
+        description: err?.shortMessage || err?.message || String(err),
+        status: "error",
+        duration: 10000,
+        isClosable: true,
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const redirect = async (burnTxid, payout, newAddress) => {
+    setBusy(true);
+    try {
+      const signer = await getSigner(walletProvider);
+      const message = payoutRedirectMessage({
+        chainId: config.chainId,
+        bridgeAddress: config.bridgeAddress,
+        burnTxid,
+        unwrapId: payout.id,
+        lbcAddress: newAddress,
+      });
+      const signature = await signer.signMessage(message);
+      const res = await bridgeApi.redirectUnwrap(burnTxid, payout.id, newAddress, signature);
+      if (!res.ok) throw new Error(errorOf(res, "Could not send the payout"));
+      if (res.status === 202) {
+        toast({
+          title: "Not confirmed yet",
+          description: `The burn has ${res.data.confirmations} of ${res.data.required} confirmations. Try again shortly.`,
+          status: "info",
+          duration: 10000,
+          isClosable: true,
+        });
+        return;
+      }
+      toast({
+        title: "LBC sent",
+        description: `Paid to ${newAddress}.`,
+        status: "success",
+        duration: 10000,
+        isClosable: true,
+      });
+      await fetchStatuses();
+    } catch (err) {
+      toast({
+        title: "Could not send the payout",
         description: err?.shortMessage || err?.message || String(err),
         status: "error",
         duration: 10000,
@@ -200,6 +301,7 @@ export function Unwrap() {
               placeholder="b…"
               fontFamily="mono"
             />
+            <FormErrorMessage>{addressError}</FormErrorMessage>
             <FormHelperText>Where the native LBC goes. Double-check it: burns cannot be undone.</FormHelperText>
           </FormControl>
           <Button
@@ -235,7 +337,7 @@ export function Unwrap() {
               <HStack justify="space-between" flexWrap="wrap" gap={2}>
                 <HStack>
                   <Text fontWeight="semibold">{formatLbc(b.amount)} LBC</Text>
-                  <Badge colorScheme={COLORS[b.status] || "gray"}>{b.status}</Badge>
+                  <Badge colorScheme={COLORS[b.status] || "gray"}>{LABELS[b.status] || b.status}</Badge>
                 </HStack>
                 <HStack spacing={2}>
                   <Text textStyle="helper">to</Text>
@@ -275,6 +377,19 @@ export function Unwrap() {
                     </HStack>
                   ))}
               </HStack>
+              {config &&
+                b.payouts
+                  ?.filter((p) => p.status === "invalid_address" && p.from?.toLowerCase() === address.toLowerCase())
+                  .map((p) => (
+                    <FixAddress
+                      key={p.id}
+                      burnTxid={b.burnTxid}
+                      payout={p}
+                      network={lbcNetwork}
+                      busy={busy}
+                      onSubmit={redirect}
+                    />
+                  ))}
             </Box>
           ))}
         </VStack>

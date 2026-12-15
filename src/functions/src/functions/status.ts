@@ -3,7 +3,10 @@
  *
  *   ?ethAddress=0x…             every deposit to that user's addresses: pending / ready / minted
  *   ?ethAddress=0x…&lbcTxid=…   one deposit in detail
- *   ?burnTxid=0x…               an unwrap: burn confirmations and the LBC payout, if sent
+ *   ?burnTxid=0x…               an unwrap: burn confirmations and the LBC payout, if sent.
+ *                               A payout is "invalid_address" when the burn names an address
+ *                               that cannot be paid; POST unwrap takes a corrected one, signed
+ *                               by the account in `from`.
  */
 import { LbcChain, payoutInTransactions } from "../lib/chain.js";
 import { loadEnv, requireMnemonic } from "../lib/config.js";
@@ -12,6 +15,7 @@ import { scanDepositAddresses } from "../lib/deposits.js";
 import { bridgeContract, isProcessed, lbcTxidToBytes32, lookupBurn } from "../lib/eth.js";
 import { handle, HttpError, optionalString } from "../lib/http.js";
 import { parseBurnTxid, parseEthAddress } from "../lib/parse.js";
+import { MAX_LBC_ADDRESS_LENGTH, payoutScript } from "../lib/redirect.js";
 
 const LBC_TXID = /^[0-9a-fA-F]{64}$/;
 
@@ -134,11 +138,28 @@ async function unwrapStatus(env: ReturnType<typeof loadEnv>, burnTxid: string) {
           ]);
           return burn.events.map((event) => {
             const payout = payoutInTransactions(history, { burnTxid, unwrapId: event.id }, tipHeight);
+            let addressError: string | undefined;
+            try {
+              payoutScript(event.lbcAddress, env.lbcNetwork);
+            } catch (err) {
+              addressError = err instanceof Error ? err.message : String(err);
+            }
             return {
               id: event.id,
-              lbcAddress: event.lbcAddress,
+              from: event.from,
+              lbcAddress:
+                event.lbcAddress.length > MAX_LBC_ADDRESS_LENGTH
+                  ? `${event.lbcAddress.slice(0, MAX_LBC_ADDRESS_LENGTH)}…`
+                  : event.lbcAddress,
               amount: event.amount,
-              status: payout ? "paid" : burn.confirmations >= env.ethMinConfirmations ? "ready" : "pending",
+              status: payout
+                ? "paid"
+                : addressError
+                  ? "invalid_address"
+                  : burn.confirmations >= env.ethMinConfirmations
+                    ? "ready"
+                    : "pending",
+              error: payout ? undefined : addressError,
               lbcTxid: payout?.txid,
               lbcConfirmations: payout?.confirmations,
             };
@@ -151,9 +172,11 @@ async function unwrapStatus(env: ReturnType<typeof loadEnv>, burnTxid: string) {
         ? "no_unwrap_event"
         : payouts.every((p) => p.status === "paid")
           ? "paid"
-          : burn.confirmations >= env.ethMinConfirmations
-            ? "ready"
-            : "pending",
+          : burn.confirmations < env.ethMinConfirmations
+            ? "pending"
+            : payouts.some((p) => p.status === "ready")
+              ? "ready"
+              : "invalid_address",
     burnTxid,
     confirmations: burn.confirmations,
     minConfirmations: env.ethMinConfirmations,

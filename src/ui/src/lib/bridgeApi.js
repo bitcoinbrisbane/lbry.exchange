@@ -21,6 +21,9 @@ export const bridgeApi = {
   deposits: (ethAddress) => call("status", { params: { ethAddress } }),
   approve: (ethAddress, lbcTxid) => call("wrap", { method: "POST", body: { ethAddress, lbcTxid } }),
   unwrap: (burnTxid) => call("unwrap", { method: "POST", body: { burnTxid } }),
+  /** Pays a burn whose on-chain address is unusable to a corrected one, signed by the burner. */
+  redirectUnwrap: (burnTxid, unwrapId, lbcAddress, signature) =>
+    call("unwrap", { method: "POST", body: { burnTxid, unwrapId: String(unwrapId), lbcAddress, signature } }),
   unwrapStatus: (burnTxid) => call("status", { params: { burnTxid } }),
 };
 

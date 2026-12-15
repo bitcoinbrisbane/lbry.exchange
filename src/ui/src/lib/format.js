@@ -19,9 +19,6 @@ export function parseLbc(text) {
 
 export const shortHash = (hash, head = 6, tail = 4) => (hash ? `${hash.slice(0, head)}…${hash.slice(-tail)}` : "");
 
-/** Loose LBC address check; the functions validate the checksum. */
-export const looksLikeLbcAddress = (value) => /^[br][1-9A-HJ-NP-Za-km-z]{33}$/.test(value.trim());
-
 /** Remembered values per wallet, so a reload or a closed tab loses nothing that matters. */
 export const cache = {
   get(key, fallback = null) {
