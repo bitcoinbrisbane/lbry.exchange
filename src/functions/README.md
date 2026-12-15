@@ -46,10 +46,11 @@ With DO's default prefix `/api/v1/web/bridge/`:
 | --- | --- | --- |
 | `GET wrap?ethAddress=0x…` | Deposit address for an Ethereum address | `{ depositAddress, path, minConfirmations, … }` |
 | `POST wrap { ethAddress, lbcTxid }` | Approve a confirmed deposit | `200 { status: "approved", wrapArgs: { to, amount, lbcTxid, signature } }`, `202` pending, `409` already minted |
-| `POST unwrap { burnTxid }` | Pay out a `Bridge.unwrap` burn | `200 { payouts: [{ id, lbcAddress, amount, status, lbcTxid }] }`, `202` pending, `503` deposits short or treasury can't pay the fee |
+| `POST unwrap { burnTxid }` | Pay out a `Bridge.unwrap` burn | `200 { payouts: [{ id, lbcAddress, amount, status, lbcTxid }] }`, a payout with an unusable address has `status: invalid_address`, `202` pending, `503` deposits short or treasury can't pay the fee |
+| `POST unwrap { burnTxid, unwrapId, lbcAddress, signature }` | Pay a burn whose address is unusable to a corrected one, signed by the burner (see `lib/redirect.ts`) | as above; `400` the burn's address is valid or the new one is not, `403` not signed by the burner |
 | `GET status?ethAddress=` | All deposits for a user (what the Wrap page polls) | `deposits: [{ lbcTxid, amount, confirmations, status: pending / ready / minted }]` |
 | `GET status?ethAddress=&lbcTxid=` | One deposit in detail | `status: not_found / no_payment / pending / confirmed / minted` |
-| `GET status?burnTxid=` | Unwrap progress | `status: not_found / reverted / pending / ready / paid` |
+| `GET status?burnTxid=` | Unwrap progress | `status: not_found / reverted / pending / ready / invalid_address / paid` |
 | `GET config` | Chain ids, addresses, thresholds, treasury | |
 | `GET reserves` | Proof of reserves | `{ supply, reserves, backingBps, fullyBacked, merkle: { root, leaves }, xpubs }` |
 
