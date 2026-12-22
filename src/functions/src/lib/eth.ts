@@ -200,18 +200,41 @@ async function withRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
 }
 
 /**
+ * A later scan re-reads this many blocks before where the last one stopped, so
+ * a Wrapped event that a reorg moved into an already-scanned block is still seen.
+ */
+const REORG_OVERLAP = 64;
+
+/** Where a Wrapped event scan got to, so the next one can continue from there. */
+export interface RecipientScan {
+  chainId: number;
+  bridge: string;
+  /** Last block scanned. */
+  toBlock: number;
+  recipients: string[];
+}
+
+/**
  * Every Ethereum address that has ever been minted wLBC, from the Bridge's
  * Wrapped events. Each one owns a deposit address, so this enumerates the
  * deposit side of the reserves.
+ *
+ * Given an earlier scan of the same Bridge, only blocks after it (less a reorg
+ * overlap) are read and its recipients are kept. A recipient is never dropped:
+ * one whose event was reorged away only costs a scan of an unused address.
  */
 export async function wrappedRecipients(
   env: BridgeEnv,
   rpc = provider(env, env.ethLogsRpcUrl),
-): Promise<{ recipients: string[]; toBlock: number }> {
+  since?: RecipientScan,
+): Promise<RecipientScan> {
   const topic = bridgeInterface.getEvent("Wrapped")!.topicHash;
   const toBlock = (await rpc.getBlockNumber()) - HEAD_LAG;
-  const recipients = new Set<string>();
-  for (let from = env.bridgeDeployBlock; from <= toBlock; from += LOG_SPAN) {
+  const resume =
+    since && since.chainId === env.chainId && since.bridge.toLowerCase() === env.bridgeAddress.toLowerCase();
+  const recipients = new Set<string>(resume ? since.recipients : []);
+  const start = resume ? Math.max(env.bridgeDeployBlock, since.toBlock + 1 - REORG_OVERLAP) : env.bridgeDeployBlock;
+  for (let from = start; from <= toBlock; from += LOG_SPAN) {
     const logs = await withRetry(() =>
       rpc.getLogs({
         address: env.bridgeAddress,
@@ -225,5 +248,5 @@ export async function wrappedRecipients(
       if (parsed) recipients.add(String(parsed.args.to));
     }
   }
-  return { recipients: [...recipients], toBlock };
+  return { chainId: env.chainId, bridge: env.bridgeAddress, toBlock, recipients: [...recipients] };
 }

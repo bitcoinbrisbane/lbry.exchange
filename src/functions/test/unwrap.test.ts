@@ -51,7 +51,7 @@ describe.each([
     vi.spyOn(LbcChain, "with").mockImplementation(async (_env, fn) =>
       fn(new LbcChain({ lbcNetwork: MAINNET, lbcListUnspent }, hub)),
     );
-    vi.mocked(eth.wrappedRecipients).mockResolvedValue({ recipients: [ALICE, BOB], toBlock: 1 });
+    vi.mocked(eth.wrappedRecipients).mockResolvedValue({ chainId: 31337, bridge: BRIDGE, recipients: [ALICE, BOB], toBlock: 1 });
     vi.mocked(eth.lookupBurn).mockResolvedValue({
       found: true,
       reverted: false,
@@ -125,7 +125,7 @@ describe.each([
   });
 
   it("reports which side is short without sending anything", async () => {
-    vi.mocked(eth.wrappedRecipients).mockResolvedValue({ recipients: [ALICE], toBlock: 1 });
+    vi.mocked(eth.wrappedRecipients).mockResolvedValue({ chainId: 31337, bridge: BRIDGE, recipients: [ALICE], toBlock: 1 });
     const { status, body } = await call();
     // Alice holds 5 LBC: the first payout (2) goes out, the second (4) cannot.
     expect(status).toBe(503);
