@@ -53,7 +53,8 @@ export class Reply {
 // a browser rejects a response that carries Access-Control-Allow-Origin twice.
 // scripts/dev.mjs adds them for local development.
 
-function serialize(value: unknown): string {
+/** JSON with bigint amounts as decimal strings. */
+export function serialize(value: unknown): string {
   return JSON.stringify(value, (_key, v) => (typeof v === "bigint" ? v.toString() : v));
 }
 

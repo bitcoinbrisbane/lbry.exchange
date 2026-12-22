@@ -16,6 +16,10 @@
 #   GET   .../bridge/status  ?ethAddress=&lbcTxid=  |  ?burnTxid=
 #   GET   .../bridge/config
 #   GET   .../bridge/reserves   proof of reserves: supply, balances, Merkle root
+#
+# `snapshot` is not a route: a scheduler trigger runs it every five minutes to
+# rebuild the reserves and store them in a Spaces bucket, and `reserves` serves
+# what it stored. Deploying triggers needs doctl 1.82.0 or later.
 
 environment:
   ETH_RPC_URL: "${ETH_RPC_URL}"
@@ -91,3 +95,30 @@ packages:
         limits:
           timeout: 30000
           memory: 256
+        environment:
+          # Private Spaces bucket holding the reserves snapshot; only reserves
+          # and snapshot get its key. See .env.example.
+          SPACES_ENDPOINT: "${SPACES_ENDPOINT}"
+          SPACES_BUCKET: "${SPACES_BUCKET}"
+          SPACES_KEY: "${SPACES_KEY}"
+          SPACES_SECRET: "${SPACES_SECRET}"
+
+      - name: snapshot
+        binary: false
+        main: main
+        runtime: "nodejs:24"
+        web: false
+        limits:
+          # Reads both chains end to end; the first run scans the Bridge's whole history.
+          timeout: 120000
+          memory: 256
+        environment:
+          SPACES_ENDPOINT: "${SPACES_ENDPOINT}"
+          SPACES_BUCKET: "${SPACES_BUCKET}"
+          SPACES_KEY: "${SPACES_KEY}"
+          SPACES_SECRET: "${SPACES_SECRET}"
+        triggers:
+          - name: reserves-snapshot
+            sourceType: scheduler
+            sourceDetails:
+              cron: "*/5 * * * *"

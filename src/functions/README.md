@@ -69,7 +69,7 @@ With DO's default prefix `/api/v1/web/bridge/`:
 | `GET status?ethAddress=&lbcTxid=` | One deposit in detail | `status: not_found / no_payment / pending / confirmed / minted` |
 | `GET status?burnTxid=` | Unwrap progress | `status: not_found / reverted / pending / ready / invalid_address / paid` |
 | `GET config` | Chain ids, addresses, thresholds, treasury | |
-| `GET reserves` | Proof of reserves | `{ supply, reserves, backingBps, fullyBacked, merkle: { root, leaves }, xpubs }` |
+| `GET reserves` | Proof of reserves, from the stored snapshot | `{ asOf: { lbcHeight, ethBlock, timestamp }, supply, reserves, backingBps, fullyBacked, merkle: { root, leaves }, xpubs }` |
 
 Amounts are decimal strings in dewies (1e-8 LBC), which is also the wLBC unit.
 
@@ -78,6 +78,31 @@ Amounts are decimal strings in dewies (1e-8 LBC), which is also the wLBC unit.
 See `.env.example`. `CUSTODY_MNEMONIC` controls all customer deposits and the
 treasury; `SIGNER_PRIVATE_KEY` must match `Bridge.signer()`. The wrap function
 refuses to sign when it does not.
+
+## Reserves snapshot
+
+Working out the reserves reads both chains end to end: every `Wrapped` event on
+Ethereum, then every recipient's deposit addresses on LBRY. That is too slow to
+do while a page waits, so it runs on a schedule:
+
+- `snapshot` is not web-accessible. A scheduler trigger runs it every five
+  minutes; it builds the reply and stores it as one private JSON object in a
+  Spaces bucket (`lib/store.ts`).
+- The stored object also records the recipients found so far and the last
+  Ethereum block scanned, so each run reads only new blocks (plus a 64-block
+  overlap in case of a reorg).
+- `GET reserves` returns the stored reply. `asOf.timestamp` is when it was
+  built; the Verify page warns when that is more than 30 minutes ago.
+- A failed run leaves the last good snapshot in place and shows as a failed
+  activation (`doctl serverless activations list`).
+
+Setup: create a private Spaces bucket and an access key limited to it, then set
+`SPACES_ENDPOINT`, `SPACES_BUCKET`, `SPACES_KEY` and `SPACES_SECRET` before
+deploying. To fill it without waiting for the trigger:
+`doctl serverless functions invoke bridge/snapshot`.
+
+Without those variables (local development), and until the first snapshot
+exists, `reserves` computes the reply on request as before.
 
 ## Develop
 

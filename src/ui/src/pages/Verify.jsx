@@ -34,6 +34,14 @@ import { formatLbc } from "../lib/format";
 import { computeRoot } from "../lib/merkle";
 
 const POLL_MS = 120_000;
+/** Reserves are rebuilt every few minutes; a snapshot older than this means the rebuild has stalled. */
+const STALE_MS = 30 * 60_000;
+
+/** Whole minutes since the snapshot was built, when that is long enough to warn about. */
+function staleMinutes(timestamp) {
+  const age = Date.now() - Date.parse(timestamp);
+  return age > STALE_MS ? Math.floor(age / 60_000) : null;
+}
 
 function StatTile({ label, value, unit }) {
   return (
@@ -137,6 +145,8 @@ export function Verify() {
   }, []);
   const { data, error, loading, updatedAt, refresh } = usePolling(fetchReserves, POLL_MS, true, [fetchReserves]);
 
+  const staleFor = data?.asOf?.timestamp ? staleMinutes(data.asOf.timestamp) : null;
+
   return (
     <VStack spacing={8} align="stretch">
       <VStack align="stretch" spacing={2}>
@@ -153,6 +163,14 @@ export function Verify() {
         <Alert status="error">
           <ChakraAlertIcon />
           {error}
+        </Alert>
+      )}
+
+      {staleFor != null && (
+        <Alert status="warning">
+          <ChakraAlertIcon />
+          These figures were last updated {staleFor.toLocaleString("en-US")} minutes ago. They normally refresh every
+          few minutes; the block numbers below show the moment they describe.
         </Alert>
       )}
 
