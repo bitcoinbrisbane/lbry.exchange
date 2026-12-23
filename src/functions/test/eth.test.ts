@@ -1,9 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { createServer, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { describe, expect, it, vi } from "vitest";
+import { loadEnv } from "../src/lib/config.js";
 import { Interface, Wallet, getBytes, verifyMessage } from "ethers";
 import {
   BRIDGE_ABI,
+  RpcTimeoutError,
   depositAddressMessage,
   lbcTxidToBytes32,
+  onChainSigner,
+  provider,
   signDepositAddress,
   signWrapApproval,
   unwrapEvents,
@@ -19,6 +25,13 @@ const VECTOR = {
   amount: 123456789n,
   lbcTxid: "0xabababababababababababababababababababababababababababababababab",
   hash: "0x3e153325f10834ca9b3246551a4bab7ff34edc1fe3f73386e5f63867172abf83",
+};
+
+const BASE_ENV = {
+  ETH_RPC_URL: "http://localhost:8545",
+  CHAIN_ID: "31337",
+  BRIDGE_ADDRESS: "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
+  TOKEN_ADDRESS: "0x5FbDB2315678afecb367f032d93F642f64180aa3",
 };
 
 describe("wrap approvals", () => {
@@ -85,5 +98,67 @@ describe("deposit address receipts", () => {
     expect(verifyMessage(message, signature)).toBe(wallet.address);
     const swapped = depositAddressMessage({ ...input, depositAddress: "bCxrJ2PonHnfDTPK4mpM46YWmgXubh831T" });
     expect(verifyMessage(swapped, signature)).not.toBe(wallet.address);
+  });
+});
+
+describe("Ethereum RPC deadline", () => {
+  const env = (url: string, ms: number) =>
+    loadEnv({
+      ETH_RPC_URL: url,
+      ETH_RPC_TIMEOUT_MS: String(ms),
+      CHAIN_ID: "31337",
+      BRIDGE_ADDRESS: VECTOR.bridgeAddress,
+      TOKEN_ADDRESS: "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+    });
+
+  async function withServer<T>(
+    onRequest: (res: ServerResponse, body: string) => void,
+    fn: (url: string) => Promise<T>,
+  ): Promise<T> {
+    const server = createServer((req, res) => {
+      let body = "";
+      req.on("data", (c) => (body += c));
+      req.on("end", () => onRequest(res, body));
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const { port } = server.address() as AddressInfo;
+    try {
+      return await fn(`http://127.0.0.1:${port}`);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  }
+
+  it("gives up on a node that accepts the request and never answers", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await withServer(
+      () => undefined,
+      async (url) => {
+        const started = Date.now();
+        const call = onChainSigner(env(url, 300));
+        await expect(call).rejects.toBeInstanceOf(RpcTimeoutError);
+        await expect(call).rejects.toMatchObject({ status: 503 });
+        expect(Date.now() - started).toBeLessThan(2000);
+      },
+    );
+    vi.restoreAllMocks();
+  });
+
+  it("still answers from a node that responds", async () => {
+    await withServer(
+      (res, body) => {
+        const { id } = JSON.parse(body) as { id: number };
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify({ jsonrpc: "2.0", id, result: "0x2a" }));
+      },
+      async (url) => expect(await provider(env(url, 2000)).getBlockNumber()).toBe(42),
+    );
+  });
+
+  it("defaults to six seconds and rejects a nonsense timeout", () => {
+    expect(env("http://localhost:8545", 6000).ethRpcTimeoutMs).toBe(6000);
+    expect(loadEnv({ ...BASE_ENV }).ethRpcTimeoutMs).toBe(6000);
+    expect(() => loadEnv({ ...BASE_ENV, ETH_RPC_TIMEOUT_MS: "0" })).toThrow(/ETH_RPC_TIMEOUT_MS/);
   });
 });

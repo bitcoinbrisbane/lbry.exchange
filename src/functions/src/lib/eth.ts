@@ -1,15 +1,19 @@
 import {
   Contract,
+  FetchRequest,
   Interface,
   JsonRpcProvider,
   Wallet,
   getAddress,
   getBytes,
   solidityPackedKeccak256,
+  type JsonRpcPayload,
+  type JsonRpcResult,
   type Log,
   type TransactionReceipt,
 } from "ethers";
 import type { BridgeEnv } from "./config.js";
+import { HttpError } from "./http.js";
 import { normalizeEthTxid } from "./marker.js";
 
 /** The slice of contracts/Bridge.sol the functions use. */
@@ -27,9 +31,58 @@ export const BRIDGE_ABI = [
 
 const bridgeInterface = new Interface(BRIDGE_ABI);
 
-export function provider(env: BridgeEnv, url = env.ethRpcUrl): JsonRpcProvider {
-  // A static network skips the eth_chainId round trip and pins the expected chain.
-  return new JsonRpcProvider(url, env.chainId, { staticNetwork: true });
+/** An Ethereum node that did not answer in time. Nothing was changed, so the caller can simply retry. */
+export class RpcTimeoutError extends HttpError {
+  constructor(timeoutMs: number) {
+    super(503, "The Ethereum node did not respond in time. Nothing was lost; try again in a minute.");
+    this.name = "RpcTimeoutError";
+    console.error(`Ethereum RPC gave no answer within ${timeoutMs}ms`);
+  }
+}
+
+/** eth_getLogs over thousands of blocks is slower than a single call, so the event scan waits longer. */
+const LOGS_TIMEOUT_MS = 15_000;
+
+/**
+ * A JSON-RPC provider whose every request has a deadline. ethers waits five
+ * minutes by default, far past any function's limit, so a node that stops
+ * answering would otherwise end the function at the platform timeout with no
+ * log line and no useful reply.
+ */
+class DeadlineProvider extends JsonRpcProvider {
+  readonly #timeoutMs: number;
+
+  constructor(url: string, chainId: number, timeoutMs: number) {
+    const request = new FetchRequest(url);
+    request.timeout = timeoutMs;
+    // ethers retries a throttled (429) request up to 12 times with growing waits; the deadline below
+    // bounds the total, this just stops it hammering a node that is already refusing.
+    request.setThrottleParams({ maxAttempts: 3 });
+    // A static network skips the eth_chainId round trip and pins the expected chain.
+    super(request, chainId, { staticNetwork: true });
+    this.#timeoutMs = timeoutMs;
+  }
+
+  override async _send(payload: JsonRpcPayload | JsonRpcPayload[]): Promise<JsonRpcResult[]> {
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new RpcTimeoutError(this.#timeoutMs)), this.#timeoutMs);
+    });
+    try {
+      return await Promise.race([super._send(payload), deadline]);
+    } catch (err) {
+      // ethers' own socket timeout can fire first; report both the same way.
+      if (!(err instanceof RpcTimeoutError) && (err as { code?: string }).code === "TIMEOUT")
+        throw new RpcTimeoutError(this.#timeoutMs);
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
+export function provider(env: BridgeEnv, url = env.ethRpcUrl, timeoutMs = env.ethRpcTimeoutMs): JsonRpcProvider {
+  return new DeadlineProvider(url, env.chainId, timeoutMs);
 }
 
 export function bridgeContract(env: BridgeEnv, rpc = provider(env)): Contract {
@@ -225,7 +278,7 @@ export interface RecipientScan {
  */
 export async function wrappedRecipients(
   env: BridgeEnv,
-  rpc = provider(env, env.ethLogsRpcUrl),
+  rpc = provider(env, env.ethLogsRpcUrl, Math.max(env.ethRpcTimeoutMs, LOGS_TIMEOUT_MS)),
   since?: RecipientScan,
 ): Promise<RecipientScan> {
   const topic = bridgeInterface.getEvent("Wrapped")!.topicHash;

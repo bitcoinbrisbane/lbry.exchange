@@ -16,6 +16,12 @@ export interface BridgeEnv {
    * whole history; many free tiers cap the range. Defaults to ethRpcUrl.
    */
   ethLogsRpcUrl: string;
+  /**
+   * How long one Ethereum RPC request may take before it is abandoned. Kept
+   * well under the shortest function limit (config, 10s) so a dead node gives a
+   * real error instead of a platform timeout.
+   */
+  ethRpcTimeoutMs: number;
   chainId: number;
   bridgeAddress: string;
   tokenAddress: string;
@@ -97,6 +103,7 @@ export function loadEnv(env: Env = process.env): BridgeEnv {
   return {
     ethRpcUrl,
     ethLogsRpcUrl: env.ETH_LOGS_RPC_URL?.trim() || ethRpcUrl,
+    ethRpcTimeoutMs: integer(env, "ETH_RPC_TIMEOUT_MS", 6000, 100),
     chainId: integer(env, "CHAIN_ID", undefined, 1),
     bridgeAddress: ethAddress(env, "BRIDGE_ADDRESS"),
     tokenAddress: ethAddress(env, "TOKEN_ADDRESS"),
