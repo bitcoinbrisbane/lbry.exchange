@@ -85,14 +85,14 @@ Working out the reserves reads both chains end to end: every `Wrapped` event on
 Ethereum, then every recipient's deposit addresses on LBRY. That is too slow to
 do while a page waits, so it runs on a schedule:
 
-- `snapshot` is not web-accessible. A scheduler trigger runs it every five
-  minutes; it builds the reply and stores it as one private JSON object in a
+- `snapshot` is not web-accessible. A scheduler trigger runs it on the
+  hour; it builds the reply and stores it as one private JSON object in a
   Spaces bucket (`lib/store.ts`).
 - The stored object also records the recipients found so far and the last
   Ethereum block scanned, so each run reads only new blocks (plus a 64-block
   overlap in case of a reorg).
 - `GET reserves` returns the stored reply. `asOf.timestamp` is when it was
-  built; the Verify page warns when that is more than 30 minutes ago.
+  built; the Verify page warns when that is more than 90 minutes ago, which means a run was missed.
 - A failed run leaves the last good snapshot in place and shows as a failed
   activation (`doctl serverless activations list`).
 

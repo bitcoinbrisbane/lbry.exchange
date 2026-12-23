@@ -35,8 +35,8 @@ import { lbcSupplyAt } from "../lib/lbcSupply";
 import { computeRoot } from "../lib/merkle";
 
 const POLL_MS = 120_000;
-/** Reserves are rebuilt every few minutes; a snapshot older than this means the rebuild has stalled. */
-const STALE_MS = 30 * 60_000;
+/** Reserves are rebuilt on the hour; a snapshot older than this means a rebuild was missed. */
+const STALE_MS = 90 * 60_000;
 
 /** Whole minutes since the snapshot was built, when that is long enough to warn about. */
 function staleMinutes(timestamp) {
@@ -214,7 +214,7 @@ function MerkleCard({ data }) {
         )}
       </HStack>
       <Text textStyle="helper" mt={3}>
-        Roots are computed live from public chain data. Publishing them on Ethereum as signed attestations is planned.
+        Roots are computed every hour from public chain data. Publishing them on Ethereum as signed attestations is planned.
       </Text>
     </Box>
   );
@@ -255,7 +255,7 @@ export function Verify() {
         <Alert status="warning">
           <ChakraAlertIcon />
           These figures were last updated {staleFor.toLocaleString("en-US")} minutes ago. They normally refresh every
-          few minutes; the block numbers below show the moment they describe.
+          hour; the block numbers below show the moment they describe.
         </Alert>
       )}
 

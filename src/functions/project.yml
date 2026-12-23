@@ -17,7 +17,7 @@
 #   GET   .../bridge/config
 #   GET   .../bridge/reserves   proof of reserves: supply, balances, Merkle root
 #
-# `snapshot` is not a route: a scheduler trigger runs it every five minutes to
+# `snapshot` is not a route: a scheduler trigger runs it on the hour to
 # rebuild the reserves and store them in a Spaces bucket, and `reserves` serves
 # what it stored. Deploying triggers needs doctl 1.82.0 or later.
 
@@ -121,4 +121,4 @@ packages:
           - name: reserves-snapshot
             sourceType: scheduler
             sourceDetails:
-              cron: "*/5 * * * *"
+              cron: "0 * * * *"
