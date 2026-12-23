@@ -5,12 +5,16 @@ import "@fontsource/inter/latin-700.css";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Provider } from "./components/ui/provider";
 
 ReactDOM.createRoot(document.getElementById("root")).render(
   <React.StrictMode>
     <Provider>
-      <App />
+      {/* Last resort for a failure outside the pages (the header, the router): never a blank window. */}
+      <ErrorBoundary>
+        <App />
+      </ErrorBoundary>
     </Provider>
   </React.StrictMode>,
 );

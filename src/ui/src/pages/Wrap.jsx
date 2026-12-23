@@ -108,6 +108,9 @@ export function Wrap() {
     try {
       const approval = await bridgeApi.approve(address, d.lbcTxid);
       if (!approval.ok) throw new Error(errorOf(approval, "Approval refused"));
+      // A 202 is the bridge saying the deposit is real but not confirmed enough to mint yet.
+      if (approval.status === 202 || !approval.data.wrapArgs)
+        throw new Error("This deposit does not have enough confirmations yet. Try again shortly.");
       const { to, amount, lbcTxid, signature } = approval.data.wrapArgs;
       await ensureChain(approval.data.chainId);
       const signer = await getSigner(walletProvider);
