@@ -101,7 +101,7 @@ function SupplyShare({ data }) {
   const pct = `${share.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`;
   const rows = [
     { label: "Wrapped as wLBC", value: formatLbc(wrapped, 0), swatch: "accent.fg" },
-    { label: "Other LBC", value: formatLbc(total - wrapped, 0), swatch: "border.default" },
+    { label: "Native LBC", value: formatLbc(total - wrapped, 0), swatch: "border.default" },
   ];
   return (
     <Box as="section" aria-labelledby="share-heading" layerStyle="card" p={{ base: 4, md: 6 }}>
