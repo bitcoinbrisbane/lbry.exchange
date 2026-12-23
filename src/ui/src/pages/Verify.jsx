@@ -31,6 +31,7 @@ import { usePolling } from "../hooks/usePolling";
 import { bridgeApi, errorOf } from "../lib/bridgeApi";
 import { ethAddressUrl, lbcAddressUrl } from "../lib/contracts";
 import { formatLbc } from "../lib/format";
+import { lbcSupplyAt } from "../lib/lbcSupply";
 import { computeRoot } from "../lib/merkle";
 
 const POLL_MS = 120_000;
@@ -60,7 +61,7 @@ function StatTile({ label, value, unit }) {
 function BackingHero({ data }) {
   const ok = data.fullyBacked;
   const pct =
-    data.backingBps == null ? "—" : `${(data.backingBps / 100).toLocaleString("en-US", { maximumFractionDigits: 2 })}%`;
+    data.backingBps == null ? "—" : `${(data.backingBps / 100).toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`;
   return (
     <Box layerStyle="card" p={{ base: 4, md: 6 }}>
       <Text textStyle="helper">LBC in reserve per wLBC in circulation</Text>
@@ -84,6 +85,90 @@ function BackingHero({ data }) {
             ? "Deposits cover every wLBC. They can exceed supply while deposits wait to be minted or unwraps wait to be paid."
             : "Deposits are below supply."}
       </Text>
+    </Box>
+  );
+}
+
+const RING_RADIUS = 52;
+const RING_WIDTH = 16;
+
+/** Ring showing how much of all LBC issued so far is wrapped as wLBC. */
+function SupplyShare({ data }) {
+  const total = lbcSupplyAt(data.asOf.lbcHeight);
+  const wrapped = BigInt(data.supply);
+  // Millionths of the total keep the division in bigint; the share itself is small.
+  const share = Number((wrapped * 1_000_000n) / total) / 10_000;
+  const pct = `${share.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`;
+  const rows = [
+    { label: "Wrapped as wLBC", value: formatLbc(wrapped, 0), swatch: "accent.fg" },
+    { label: "Other LBC", value: formatLbc(total - wrapped, 0), swatch: "border.default" },
+  ];
+  return (
+    <Box as="section" aria-labelledby="share-heading" layerStyle="card" p={{ base: 4, md: 6 }}>
+      <Heading id="share-heading" as="h2" size="md" mb={1}>
+        Share of LBC supply
+      </Heading>
+      <Text textStyle="helper" mb={4}>
+        wLBC in circulation against all LBC issued by block {data.asOf.lbcHeight.toLocaleString("en-US")}.
+      </Text>
+      <Stack direction={{ base: "column", sm: "row" }} spacing={{ base: 4, sm: 8 }} align="center">
+        <Box position="relative" boxSize="140px" flexShrink={0}>
+          <Box
+            as="svg"
+            viewBox="0 0 120 120"
+            boxSize="100%"
+            transform="rotate(-90deg)"
+            role="img"
+            aria-label={`${pct} of all LBC is wrapped as wLBC`}
+          >
+            <Box
+              as="circle"
+              cx="60"
+              cy="60"
+              r={RING_RADIUS}
+              fill="none"
+              stroke="border.default"
+              strokeWidth={RING_WIDTH}
+            />
+            <Box
+              as="circle"
+              cx="60"
+              cy="60"
+              r={RING_RADIUS}
+              fill="none"
+              stroke="accent.fg"
+              strokeWidth={RING_WIDTH}
+              pathLength="100"
+              strokeDasharray={`${share} ${100 - share}`}
+            />
+          </Box>
+          <VStack position="absolute" inset={0} justify="center" spacing={0}>
+            <Text fontSize="xl" fontWeight="semibold" lineHeight="1.2" sx={{ fontVariantNumeric: "tabular-nums" }}>
+              {pct}
+            </Text>
+            <Text textStyle="helper" fontSize="xs">
+              wrapped
+            </Text>
+          </VStack>
+        </Box>
+        <Stack spacing={2} flex="1" w="full" fontSize="sm">
+          {rows.map((row) => (
+            <HStack key={row.label} justify="space-between">
+              <HStack spacing={2}>
+                <Box boxSize={3} borderRadius="sm" bg={row.swatch} flexShrink={0} />
+                <Text color="fg.muted">{row.label}</Text>
+              </HStack>
+              <Text sx={{ fontVariantNumeric: "tabular-nums" }}>{row.value}</Text>
+            </HStack>
+          ))}
+          <HStack justify="space-between" pt={2} borderTopWidth="1px" borderColor="border.default">
+            <Text fontWeight="medium">LBC issued</Text>
+            <Text fontWeight="medium" sx={{ fontVariantNumeric: "tabular-nums" }}>
+              {formatLbc(total, 0)}
+            </Text>
+          </HStack>
+        </Stack>
+      </Stack>
     </Box>
   );
 }
@@ -197,6 +282,8 @@ export function Verify() {
               <StatTile label="LBC in deposit addresses" value={formatLbc(data.reserves)} unit="LBC" />
             </SimpleGrid>
           </Stack>
+
+          <SupplyShare data={data} />
 
           <Box as="section" aria-labelledby="balances-heading">
             <Heading id="balances-heading" as="h2" size="md" mb={3}>
