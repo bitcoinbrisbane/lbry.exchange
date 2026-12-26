@@ -137,7 +137,13 @@ async function unwrapStatus(env: ReturnType<typeof loadEnv>, burnTxid: string) {
             chain.tipHeight(),
           ]);
           return burn.events.map((event) => {
-            const payout = payoutInTransactions(history, { burnTxid, unwrapId: event.id }, tipHeight);
+            const payout = payoutInTransactions(
+              history,
+              { burnTxid, unwrapId: event.id },
+              tipHeight,
+              treasuryAddress,
+              env.lbcNetwork,
+            );
             let addressError: string | undefined;
             try {
               payoutScript(event.lbcAddress, env.lbcNetwork);
