@@ -24,7 +24,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "recipients": "node scripts/update-recipients.mjs"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^6.0.3",
