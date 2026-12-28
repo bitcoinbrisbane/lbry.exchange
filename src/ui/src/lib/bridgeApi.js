@@ -16,7 +16,7 @@ export function isGatewayReply(data) {
  * Thin client for the bridge functions. Every call resolves to { ok, status, data }. A gateway
  * timeout comes back as a failed 504 with a message fit to show.
  */
-async function call(path, { method = "GET", params, body } = {}) {
+async function call(path, { method = "GET", params, body, timeoutMs } = {}) {
   if (!BRIDGE_API_URL) throw new Error("VITE_BRIDGE_API_URL is not configured");
   const url = new URL(`${BRIDGE_API_URL}/${path}`);
   if (params) for (const [key, value] of Object.entries(params)) if (value != null) url.searchParams.set(key, value);
@@ -24,6 +24,7 @@ async function call(path, { method = "GET", params, body } = {}) {
     method,
     headers: body ? { "Content-Type": "application/json" } : undefined,
     body: body ? JSON.stringify(body) : undefined,
+    signal: timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined,
   });
   const data = await res.json().catch(() => ({}));
   if (isGatewayReply(data)) return { ok: false, status: 504, data: { error: TIMED_OUT } };
@@ -32,7 +33,8 @@ async function call(path, { method = "GET", params, body } = {}) {
 
 export const bridgeApi = {
   config: () => call("config"),
-  reserves: () => call("reserves"),
+  // The stored snapshot answers at once; past this the Verify page works the reserves out itself.
+  reserves: () => call("reserves", { timeoutMs: 8000 }),
   depositAddress: (ethAddress) => call("wrap", { params: { ethAddress } }),
   deposits: (ethAddress) => call("status", { params: { ethAddress } }),
   approve: (ethAddress, lbcTxid) => call("wrap", { method: "POST", body: { ethAddress, lbcTxid } }),

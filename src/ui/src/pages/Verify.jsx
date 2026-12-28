@@ -29,6 +29,7 @@ import { LastChecked } from "../components/LastChecked";
 import { usePageMeta } from "../hooks/usePageMeta";
 import { usePolling } from "../hooks/usePolling";
 import { bridgeApi, errorOf } from "../lib/bridgeApi";
+import { browserReserves, cachedBrowserReserves } from "../lib/browserReserves";
 import { ethAddressUrl, lbcAddressUrl } from "../lib/contracts";
 import { formatLbc } from "../lib/format";
 import { lbcSupplyAt } from "../lib/lbcSupply";
@@ -223,14 +224,30 @@ function MerkleCard({ data }) {
 export function Verify() {
   usePageMeta("/verify");
 
+  // The bridge's stored snapshot when it answers; otherwise the same figures worked out here from
+  // public data (lib/browserReserves.js), so the page does not depend on the bridge being up.
   const fetchReserves = useCallback(async () => {
-    const res = await bridgeApi.reserves();
-    if (!res.ok) throw new Error(errorOf(res, "Could not load reserves"));
-    return res.data;
+    let bridgeError;
+    try {
+      const res = await bridgeApi.reserves();
+      if (res.ok && res.data?.asOf) return res.data;
+      bridgeError = errorOf(res, "Could not load reserves");
+    } catch (err) {
+      bridgeError = err.message || String(err);
+    }
+    try {
+      return await browserReserves();
+    } catch (err) {
+      throw new Error(`${bridgeError} Working them out in your browser failed too: ${err.message || err}`);
+    }
   }, []);
-  const { data, error, loading, updatedAt, refresh } = usePolling(fetchReserves, POLL_MS, true, [fetchReserves]);
+  const { data: fresh, error, loading, updatedAt, refresh } = usePolling(fetchReserves, POLL_MS, true, [fetchReserves]);
+  // What this browser worked out last time, shown until the first answer arrives.
+  const [remembered] = useState(cachedBrowserReserves);
+  const data = fresh ?? remembered;
+  const fromBrowser = data?.source === "browser";
 
-  const staleFor = data?.asOf?.timestamp ? staleMinutes(data.asOf.timestamp) : null;
+  const staleFor = !fromBrowser && data?.asOf?.timestamp ? staleMinutes(data.asOf.timestamp) : null;
 
   return (
     <VStack spacing={8} align="stretch">
@@ -256,6 +273,17 @@ export function Verify() {
           <ChakraAlertIcon />
           These figures were last updated {staleFor.toLocaleString("en-US")} minutes ago. They normally refresh every
           hour; the block numbers below show the moment they describe.
+        </Alert>
+      )}
+
+      {fromBrowser && (
+        <Alert status="info">
+          <ChakraAlertIcon />
+          <Text>
+            The bridge&apos;s own reserves snapshot is not available right now, so these figures were worked out in your
+            browser from public data: the Bridge&apos;s events on Ethereum, the deposits xpub below, and balances from
+            the LBRY chainquery index{fresh ? "" : " (from your last visit, refreshing now)"}.
+          </Text>
         </Alert>
       )}
 

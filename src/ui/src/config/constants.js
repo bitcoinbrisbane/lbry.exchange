@@ -10,6 +10,28 @@ export const BRIDGE_ADDRESS = import.meta.env.VITE_BRIDGE_ADDRESS || "0xa3A3E830
 // connected wallet. Falls back to the injected wallet provider when unset.
 export const ETH_RPC_URL = import.meta.env.VITE_ETH_RPC_URL || "";
 
+// Block the Bridge was deployed in; a scan of its Wrapped events starts here.
+export const BRIDGE_DEPLOY_BLOCK = Number(import.meta.env.VITE_BRIDGE_DEPLOY_BLOCK || 26238305);
+
+// Public nodes that still serve eth_getLogs for blocks months old, tried after ETH_RPC_URL (which
+// only serves recent ones) when the Verify page catches up on the Bridge's Wrapped events.
+export const ETH_LOG_RPC_URLS = (
+  import.meta.env.VITE_ETH_LOG_RPC_URLS || "https://rpc.mevblocker.io,https://public-eth.nownodes.io"
+)
+  .split(",")
+  .map((url) => url.trim())
+  .filter(Boolean);
+
+// Extended public key of the deposit account (m/44'/140'/0'). Every deposit address derives from it
+// (see README "Proof of reserves"), so anyone can list the reserves; it reveals addresses, never keys.
+export const DEPOSITS_XPUB =
+  import.meta.env.VITE_DEPOSITS_XPUB ||
+  "xpub6CQzpL7WoU6mLtLcoFYTB3RREUeuGxMg5F1BErMKkoZi8K8vczAUq6xba3ydXZqjpPksegsz6ydm3dCZFAsAdJu35Sux5qC2q6hQz7UTLPH";
+
+// Public SQL index of the LBRY chain, run by LBRY/Odysee. The Verify page reads deposit balances from
+// it when the bridge's own reserves snapshot is unavailable.
+export const CHAINQUERY_URL = import.meta.env.VITE_CHAINQUERY_URL || "https://chainquery.lbry.com/api/sql";
+
 // wLBC trades on Uniswap V4 (mainnet), paired with USDT at the 0.25% tier (README "Liquidity"). The
 // links are keyed off the token address so they stay correct as pools are
 // added, and the Uniswap token page carries the live price and liquidity.

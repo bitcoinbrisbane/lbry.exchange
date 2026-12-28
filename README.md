@@ -183,6 +183,19 @@ without trusting the operator.
 deposits xpub   m/44'/140'/0'    every deposit address is /2/c0..c5/n below it
 ```
 
+On mainnet it is:
+
+```
+xpub6CQzpL7WoU6mLtLcoFYTB3RREUeuGxMg5F1BErMKkoZi8K8vczAUq6xba3ydXZqjpPksegsz6ydm3dCZFAsAdJu35Sux5qC2q6hQz7UTLPH
+```
+
+The [Verify](https://lbc.exchange/verify) page uses it for exactly this when the
+bridge's own snapshot is unavailable: it reads the `Wrapped` events from a public
+Ethereum node, derives every deposit address in the browser, sums their
+balances from the public LBRY chainquery index and compares the total with
+`totalSupply()` (`src/ui/src/lib/browserReserves.js`). Nothing in that path
+touches the bridge's servers.
+
 The deposit path is non-hardened below the account, so from the deposits xpub
 and the bridge's `Wrapped` events (each names the recipient) anyone derives the
 full set of deposit addresses and sums their balances on any LBRY hub. Private
