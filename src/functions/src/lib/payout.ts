@@ -22,7 +22,9 @@ import {
  *
  * Every payout spends at least one treasury coin. findPayout looks for the
  * marker in the treasury's history, so a payout the treasury took no part in
- * would be invisible to it and could be paid again.
+ * would be invisible to it and could be paid again. findPayout also relies on
+ * it the other way round: a marker counts only in a transaction that spends a
+ * treasury coin, which is what stops anyone else forging one.
  *
  * Deposit change below the dust limit cannot be an output; it goes to the fee,
  * which leaves reserves short of supply by under DUST_THRESHOLD dewies.

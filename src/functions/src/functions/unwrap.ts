@@ -6,7 +6,9 @@
  * LBC comes from deposit addresses and the treasury pays the fee (see
  * payout.ts), so deposits and supply stay 1:1. The payout carries an OP_RETURN
  * marker naming the burn, and the treasury's history is checked for that
- * marker first, so calling this twice for the same burn never pays twice.
+ * marker first, so calling this twice for the same burn never pays twice. Only
+ * a marker in a transaction the treasury itself spent a coin in counts, so
+ * nobody else can mark a burn as paid.
  *
  * The chain is read once per request, however many Unwrap events the burn
  * emitted: the treasury's history answers "already paid?" for all of them and
@@ -155,7 +157,13 @@ async function settle(
     return { ...common, status: "below_dust", error: `Payouts below ${DUST_THRESHOLD} dewies cannot be sent` };
 
   // Before anything about the address: a burn already paid through a redirect stays paid.
-  const existing = payoutInTransactions(await payer.treasuryHistory(), marker, await chain.tipHeight());
+  const existing = payoutInTransactions(
+    await payer.treasuryHistory(),
+    marker,
+    await chain.tipHeight(),
+    treasuryAddress,
+    payer.network,
+  );
   if (existing) return { ...common, status: "paid", lbcTxid: existing.txid, confirmations: existing.confirmations };
 
   let payTo = event.lbcAddress;

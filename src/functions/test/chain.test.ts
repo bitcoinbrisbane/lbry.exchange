@@ -70,13 +70,21 @@ describe("LbcChain", () => {
   it("finds an earlier payout by its OP_RETURN marker and distinguishes unwrap ids", async () => {
     const hub = new FakeHub(1000);
     const marker = { burnTxid: BURN, unwrapId: 3n };
+    const funding = hub.add(
+      pay([
+        { address: TREASURY, value: 100n },
+        { address: TREASURY, value: 100n },
+      ]),
+      990,
+    );
+    // Real payouts: each spends a treasury coin for the fee and returns the change.
     const payout = hub.add(
       pay(
         [
           { address: OTHER, value: 50n },
           { address: TREASURY, value: 5n },
         ],
-        [],
+        [{ txid: funding.txid, vout: 0 }],
         [unwrapMarkerScript(marker)],
       ),
       998,
@@ -87,7 +95,7 @@ describe("LbcChain", () => {
           { address: OTHER, value: 50n },
           { address: TREASURY, value: 5n },
         ],
-        [],
+        [{ txid: funding.txid, vout: 1 }],
         [unwrapMarkerScript({ burnTxid: BURN, unwrapId: 4n })],
       ),
       999,
@@ -99,6 +107,29 @@ describe("LbcChain", () => {
     expect(found?.confirmations).toBe(3);
     expect(await chain.findPayout(TREASURY, { burnTxid: BURN, unwrapId: 5n })).toBeNull();
     expect(await chain.findPayout(TREASURY, { burnTxid: "0x" + "00".repeat(32), unwrapId: 3n })).toBeNull();
+  });
+
+  it("ignores a marker in a transaction the treasury did not spend a coin in", async () => {
+    const hub = new FakeHub(1000);
+    const marker = { burnTxid: BURN, unwrapId: 3n };
+    const funding = hub.add(pay([{ address: TREASURY, value: 100n }]), 990);
+    const theirs = hub.add(pay([{ address: OTHER, value: 100n }]), 991);
+    // Anyone can pay the public treasury address and attach the marker of someone else's burn.
+    hub.add(pay([{ address: TREASURY, value: 1n }], [], [unwrapMarkerScript(marker)]), 995);
+    // Spending their own coin, even one from a transaction in the treasury's history, changes nothing.
+    hub.add(
+      pay([{ address: TREASURY, value: 1n }], [{ txid: theirs.txid, vout: 0 }], [unwrapMarkerScript(marker)]),
+      996,
+    );
+    const chain = new LbcChain({ lbcNetwork: MAINNET }, hub);
+    expect(await chain.findPayout(TREASURY, marker)).toBeNull();
+
+    // The real payout, made later, is the one that is found.
+    const payout = hub.add(
+      pay([{ address: OTHER, value: 50n }], [{ txid: funding.txid, vout: 0 }], [unwrapMarkerScript(marker)]),
+      997,
+    );
+    expect((await chain.findPayout(TREASURY, marker))?.txid).toBe(payout.txid);
   });
 
   it("lists deposits newest first and ignores the address spending its own coins", async () => {

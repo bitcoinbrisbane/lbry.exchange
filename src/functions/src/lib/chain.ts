@@ -271,7 +271,13 @@ export class LbcChain {
 
   /** The treasury transaction that already settled `marker`, if any (mempool counts). */
   async findPayout(treasuryAddress: string, marker: UnwrapMarker): Promise<PayoutInfo | null> {
-    return payoutInTransactions(await this.getAddressTransactions(treasuryAddress), marker, await this.tipHeight());
+    return payoutInTransactions(
+      await this.getAddressTransactions(treasuryAddress),
+      marker,
+      await this.tipHeight(),
+      treasuryAddress,
+      this.env.lbcNetwork,
+    );
   }
 
   /** Broadcasts and returns the txid (computed locally when the hub reports it already had it). */
@@ -315,18 +321,44 @@ export function utxosFromTransactions(
   return [...utxos.values()];
 }
 
-/** The transaction among `txs` (the treasury's history) that settled `marker`, if any. */
+/**
+ * The transaction among `txs` (the treasury's whole history) that settled
+ * `marker`, if any.
+ *
+ * The marker alone proves nothing: the treasury address is public and its
+ * history also holds every transaction that merely pays it, so anyone can send
+ * it dust with a marker attached. Only a transaction that spends a coin the
+ * treasury owned counts. Every real payout does (the treasury pays the fee, see
+ * payout.ts), spending needs the treasury's key, and its signature covers the
+ * outputs, marker included. The coins the treasury owned are the outputs paying
+ * it in this same history, so no further read is needed.
+ */
 export function payoutInTransactions(
   txs: readonly ChainTransaction[],
   marker: UnwrapMarker,
   tipHeight: number,
+  treasuryAddress: string,
+  network: NetworkParams,
 ): PayoutInfo | null {
+  let owned: Set<string> | undefined;
   for (const { tx, height } of txs) {
     const found = markerFromTransaction(tx);
-    if (found && sameMarker(found, marker))
-      return { txid: tx.txid, height, confirmations: confirmationsAt(height, tipHeight), marker: found };
+    if (!found || !sameMarker(found, marker)) continue;
+    owned ??= outpointsPaying(txs, treasuryAddress, network);
+    if (!tx.inputs.some((input) => owned!.has(`${input.txid}:${input.vout}`))) continue;
+    return { txid: tx.txid, height, confirmations: confirmationsAt(height, tipHeight), marker: found };
   }
   return null;
+}
+
+/** Every `txid:vout` among `txs` whose output pays `address`. */
+function outpointsPaying(txs: readonly ChainTransaction[], address: string, network: NetworkParams): Set<string> {
+  const outpoints = new Set<string>();
+  for (const { tx } of txs)
+    tx.outputs.forEach((output, vout) => {
+      if (scriptToAddress(output.script, network) === address) outpoints.add(`${tx.txid}:${vout}`);
+    });
+  return outpoints;
 }
 
 function confirmationsAt(height: number, tipHeight: number): number {

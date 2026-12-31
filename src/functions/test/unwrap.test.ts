@@ -5,9 +5,11 @@ import { Custody, LEGACY_DEPOSIT } from "../src/lib/custody.js";
 import * as eth from "../src/lib/eth.js";
 import { scriptToAddress } from "../src/lib/lbc/address.js";
 import { MAINNET } from "../src/lib/lbc/networks.js";
+import { unwrapMarkerScript } from "../src/lib/marker.js";
 import { Transaction } from "../src/lib/lbc/tx/transaction.js";
 import { payoutRedirectMessage } from "../src/lib/redirect.js";
 import { main } from "../src/functions/unwrap.js";
+import { main as status } from "../src/functions/status.js";
 import { UnspentHub, pay } from "./fake-hub.js";
 
 vi.mock("../src/lib/eth.js", async (original) => ({
@@ -170,5 +172,41 @@ describe.each([
     expect((await call(await redirect(new Wallet(ALICE_KEY), 99n))).status).toBe(400);
     expect((await call({ unwrapId: "9", lbcAddress: CORRECTED })).status).toBe(400);
     expect(hub.broadcasts.every((hex) => paidTo(Transaction.fromHex(hex), typo) === 0n)).toBe(true);
+  });
+
+  it("still pays a burn someone else tried to mark as paid", async () => {
+    // Dust to the public treasury address, carrying the markers of the two payable events.
+    for (const unwrapId of [7n, 8n])
+      hub.add(pay([{ address: treasury, value: 1000n }], [], [unwrapMarkerScript({ burnTxid: BURN, unwrapId })]), 940);
+
+    const before = await status({ __ow_method: "get", burnTxid: BURN });
+    expect(JSON.parse(before.body).payouts.map((p: { status: string }) => p.status)).toEqual([
+      "ready",
+      "ready",
+      "invalid_address",
+    ]);
+
+    const { status: code, body } = await call();
+    expect(code).toBe(200);
+    expect(hub.broadcasts).toHaveLength(2);
+    const [first, second] = hub.broadcasts.map((hex) => Transaction.fromHex(hex)) as [Transaction, Transaction];
+    expect(body.payouts[0].lbcTxid).toBe(first.txid);
+    expect(body.payouts[1].lbcTxid).toBe(second.txid);
+    expect(paidTo(first, PAYEE)).toBe(2n * LBC);
+    expect(paidTo(second, PAYEE)).toBe(4n * LBC);
+
+    const after = JSON.parse((await status({ __ow_method: "get", burnTxid: BURN })).body);
+    expect(after.payouts.slice(0, 2).map((p: { lbcTxid: string }) => p.lbcTxid)).toEqual([first.txid, second.txid]);
+  });
+
+  it("does not let a forged marker block a corrected address", async () => {
+    hub.add(
+      pay([{ address: treasury, value: 1000n }], [], [unwrapMarkerScript({ burnTxid: BURN, unwrapId: 9n })]),
+      940,
+    );
+    const { status: code, body } = await call(await redirect(new Wallet(ALICE_KEY), 9n));
+    expect(code).toBe(200);
+    expect(body.payouts[2].paidTo).toBe(CORRECTED);
+    expect(paidTo(Transaction.fromHex(hub.broadcasts[2]!), CORRECTED)).toBe(LBC);
   });
 });
